@@ -19,14 +19,22 @@
 		const r = await fetch(u, { method: "HEAD", cache: "no-store" });
 		return r.ok ? r.headers.get("etag") || r.headers.get("last-modified") : null;
 	}
+	// GitHub Pages tags a file hex(seconds)-hex(size), and its servers hold copies of one deploy stamped a
+	// second apart (and marked W/ when compressed): the same size within a few seconds is the same version
+	const tag = (v) => /^(?:W\/)?"?([0-9a-f]+)-([0-9a-f]+)"?$/i.exec(v);
+	function same(a, b) {
+		if (a === b) return true;
+		const x = tag(a), y = tag(b);
+		return !!x && !!y && x[2] === y[2] && Math.abs(parseInt(x[1], 16) - parseInt(y[1], 16)) <= 5;
+	}
 	async function check() {
 		if (document.visibilityState !== "visible") return;
 		let changed = false;
 		for (const u of files()) {
 			try {
 				const v = await version(u);
-				if (v && seen[u] && seen[u] !== v) changed = true;
-				if (v) seen[u] = v;
+				if (v && seen[u] && !same(seen[u], v)) changed = true;
+				if (v && !(seen[u] && same(seen[u], v))) seen[u] = v;
 			} catch { /* offline: try again next time */ }
 		}
 		if (changed && !(window.liveBusy && window.liveBusy())) {
