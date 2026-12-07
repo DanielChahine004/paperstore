@@ -221,3 +221,111 @@ def test_quote_link_survives_sign_in(page, gh):
     assert wait_for(page, lambda: page.locator(".page[data-n='2'] .hl.quote").count() >= 2, 30000)
     assert page.evaluate("location.hash") == "#" + route
     assert not page.errors
+
+
+def desktop(gh):
+    """A desktop-sized page: (playwright, browser, page)."""
+    p = pw.sync_playwright().start()
+    browser = p.chromium.launch()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    ctx.add_init_script("localStorage.setItem('ps.token', 'fake')")
+    pg = ctx.new_page()
+    pg.errors = []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    return p, browser, pg
+
+
+def page_width(page):
+    return page.evaluate("document.querySelector('#sheet .page:not(.skeleton)').getBoundingClientRect().width")
+
+
+def open_paper(page, gh):
+    page.goto(f"{gh.url}#/{KEY}")
+    page.locator(".page canvas").first.wait_for(timeout=30000)
+
+
+def test_a_paper_opens_as_wide_as_the_screen(page, gh):
+    open_paper(page, gh)
+    assert abs(page_width(page) - (390 - 4)) < 1                      # a phone: the whole width
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert not page.errors
+
+
+def test_on_a_desktop_the_pages_take_the_room_beside_the_panel(gh):
+    p, browser, pg = desktop(gh)
+    try:
+        open_paper(pg, gh)
+        assert abs(page_width(pg) - (1280 - 380 - 48)) < 1
+        pg.locator("button[aria-label^='Claims and details']").click()
+        assert wait_for(pg, lambda: abs(page_width(pg) - (1280 - 48)) < 1)   # the panel closed: the pages take its room
+        assert not pg.errors
+    finally:
+        browser.close(); p.stop()
+
+
+def test_zoom_buttons_keys_and_fit(gh):
+    p, browser, pg = desktop(gh)
+    try:
+        open_paper(pg, gh)
+        fit = page_width(pg)
+        pg.locator("button[aria-label^='Zoom in']").click()
+        assert wait_for(pg, lambda: abs(page_width(pg) - fit * 1.15) < 2)
+        pg.keyboard.press("-")
+        pg.keyboard.press("-")
+        assert wait_for(pg, lambda: abs(page_width(pg) - fit / 1.15) < 2)
+        pg.keyboard.press("0")                                        # back to the width of the screen
+        assert wait_for(pg, lambda: abs(page_width(pg) - fit) < 1)
+        pg.keyboard.press("0")                                        # from there, the whole page on the screen
+        assert wait_for(pg, lambda: pg.evaluate("document.querySelector('#sheet .page').getBoundingClientRect().height") <= 800 - 52)
+        pg.locator(".page canvas").first.wait_for(timeout=10000)      # and drawn again at that size
+        pg.reload()                                                   # a zoom is for one reading: the paper opens at the width again
+        pg.locator(".page canvas").first.wait_for(timeout=30000)
+        assert abs(page_width(pg) - fit) < 1
+        assert not pg.errors
+    finally:
+        browser.close(); p.stop()
+
+
+def test_a_paper_reopens_where_it_was_left(page, gh):
+    open_paper(page, gh)
+    page.evaluate("scrollTo(0, document.querySelector('.page[data-n=\"5\"]').offsetTop + 100)")
+    assert wait_for(page, lambda: (page.evaluate("localStorage.getItem('ps.pos')") or "").find("[5,") > 0)
+    page.goto(gh.url + "#/")
+    page.locator(".card").first.wait_for(timeout=30000)
+    open_paper(page, gh)
+    assert wait_for(page, lambda: abs(page.evaluate("scrollY - document.querySelector('.page[data-n=\"5\"]').offsetTop") - 100) < 80)
+    nid = unchecked(gh)                                               # a link to a claim still goes to the claim
+    open_claim(page, gh, nid)
+    target = notes(gh)[nid]["page"]
+    assert wait_for(page, lambda: page.evaluate("document.querySelector('.hl.sel')?.closest('.page').dataset.n") == str(target))
+    assert not page.errors
+
+
+def test_far_pages_give_their_drawing_back(page, gh):
+    open_paper(page, gh)
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    assert wait_for(page, lambda: page.evaluate("!document.querySelector('.page[data-n=\"1\"] canvas') && !!document.querySelector('.page:last-child canvas')"))
+    page.evaluate("scrollTo(0, 0)")
+    page.locator(".page[data-n='1'] canvas").wait_for(timeout=10000)   # and it is drawn again on return
+    assert not page.errors
+
+
+def test_the_papers_own_links_and_outline(gh):
+    p, browser, pg = desktop(gh)
+    try:
+        open_paper(pg, gh)
+        pg.locator(".plink").first.wait_for(state="attached", timeout=10000)
+        link = pg.locator(".plink:not([href])").first
+        link.scroll_into_view_if_needed()
+        y = pg.evaluate("scrollY")
+        link.click()                                                  # a citation: to its reference, with a way back
+        pg.locator("#backto").wait_for(timeout=5000)
+        assert wait_for(pg, lambda: pg.evaluate("scrollY") > y + 500)
+        pg.locator("#backto").click()
+        assert wait_for(pg, lambda: abs(pg.evaluate("scrollY") - y) < 5)
+        pg.locator("#panel .ptab", has_text="Contents").click()
+        pg.locator("#panel button.toc", has_text="References").click()   # a section in the PDF's outline
+        assert wait_for(pg, lambda: pg.evaluate("scrollY") > y + 2000)
+        assert not pg.errors
+    finally:
+        browser.close(); p.stop()

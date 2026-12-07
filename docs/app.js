@@ -36,7 +36,7 @@ const PATHS = {
 	grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
 	up: "M18 15l-6-6-6 6", down: "M6 9l6 6 6-6", close: "M6 6l12 12M18 6L6 18", copy: "M9 9h11v11H9zM5 15H4V4h11v1", out: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
 	book: "M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2zM8 7h8",
-	download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+	download: "M12 4v11M7 10l5 5 5-5M5 20h14", fit: "M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3M4 5v14M20 5v14",
 	moon: "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z", sun: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
 	auto: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 3v18", pages: "M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7",
 };
@@ -190,7 +190,7 @@ function parseBib(text) {
 }
 const byline = (p) => (p.authors.length > 2 ? `${p.authors[0]} et al.` : p.authors.join(" & ")) || "—";
 
-const S = { src: null, me: "", papers: [], byKey: {}, notes: {}, loaded: false, thumbs: {}, scale: Number(store.get("ps.scale")) || 1.2, boxing: false };
+const S = { src: null, me: "", papers: [], byKey: {}, notes: {}, loaded: false, thumbs: {}, thumbUrl: {}, boxing: false };
 
 async function loadStore() {
 	S.papers = parseBib((await S.src.text("references.bib")) || "");
@@ -216,7 +216,7 @@ const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 const claimLink = (key, id) => location.origin + location.pathname + (S.src.repo !== CFG.repo && !(S.src instanceof StaticSource) ? `?repo=${S.src.repo}` : location.search) + `#/${key}/${id}`;
 
 async function thumb(key) {   // the first-page JPEG, fetched once per visit; drawn from the PDF where there is none
-	if (!(key in S.thumbs)) S.thumbs[key] = S.src.blob(`thumbs/${key}.jpg`).then((b) => b || drawThumb(key)).then((b) => (b ? URL.createObjectURL(b) : null)).catch(() => null);
+	if (!(key in S.thumbs)) S.thumbs[key] = S.src.blob(`thumbs/${key}.jpg`).then((b) => b || drawThumb(key)).then((b) => (S.thumbUrl[key] = b ? URL.createObjectURL(b) : null)).catch(() => null);
 	return S.thumbs[key];
 }
 
@@ -246,7 +246,8 @@ const thumbObserver = new IntersectionObserver((es) => es.forEach(async (e) => {
 // ---- the bar ------------------------------------------------------------------------------
 
 function bar(kind, extra = []) {
-	const tab = (href, label, on) => el("a", { class: "tab" + (on ? " on" : ""), href }, label);
+	document.body.dataset.view = kind;
+	const tab =(href, label, on) => el("a", { class: "tab" + (on ? " on" : ""), href }, label);
 	$("#bar").replaceChildren(...[
 		kind === "reader" ? btn("back", S.back === "#/" && S.study ? "Back to the manuscript" : "Back to the library", () => (location.hash = S.back || "#/")) : el("a", { class: "brand", href: "#/" }, icon("book"), el("span", { class: "hide-sm" }, "Paper Store")),
 		kind === "reader" || !S.study ? null : tab("#/", small() ? "Paper" : "Manuscript", kind === "study"),
@@ -325,7 +326,8 @@ function libraryView() {
 	const venue = el("select", { "aria-label": "Venue", style: "max-width:220px" }, el("option", { value: "" }, "Any venue"), ...venues.map((v) => el("option", { value: v, selected: v === F.venue }, v)));
 	const chip = (val, label) => el("button", { class: "chip" + (F.only === val ? " on" : ""), onclick: () => { F.only = F.only === val ? "" : val; draw(); } }, label);
 	const chips = el("span", { style: "display:contents" });
-	const sort = el("select", { "aria-label": "Sort" }, ...[["new", "Newest"], ["old", "Oldest"], ["author", "Author"], ["claims", "Most claims"]].map(([v, l]) => el("option", { value: v, selected: F.sort === v }, l)));
+	const read = readPos(), readAt = (p) => read[posKey(p.key)]?.[2] || 0;
+	const sort = el("select", { "aria-label": "Sort" }, ...[["new", "Newest"], ["old", "Oldest"], ["author", "Author"], ["claims", "Most claims"], ["recent", "Recently read"]].map(([v, l]) => el("option", { value: v, selected: F.sort === v }, l)));
 	const viewBtn = btn(F.view === "grid" ? "list" : "grid", "Grid or list", () => { F.view = F.view === "grid" ? "list" : "grid"; draw(); });
 	const count = el("span"), grid = el("div");
 	const draw = () => {
@@ -340,13 +342,14 @@ function libraryView() {
 			return terms.every((t) => hay.includes(t)) && (!F.from || p.year >= +F.from) && (!F.to || p.year <= +F.to) && (!F.venue || p.venue === F.venue)
 				&& (F.only !== "claims" || S.annotated.includes(p.key)) && (F.only !== "nopdf" || !p.file);
 		});
-		const cmp = { new: (a, b) => (b.year || 0) - (a.year || 0), old: (a, b) => (a.year || 9999) - (b.year || 9999), author: (a, b) => byline(a).localeCompare(byline(b)), claims: (a, b) => n(b) - n(a) }[F.sort];
+		const cmp = { new: (a, b) => (b.year || 0) - (a.year || 0), old: (a, b) => (a.year || 9999) - (b.year || 9999), author: (a, b) => byline(a).localeCompare(byline(b)), claims: (a, b) => n(b) - n(a), recent: (a, b) => readAt(b) - readAt(a) }[F.sort] || ((a, b) => (b.year || 0) - (a.year || 0));
 		rows = rows.sort((a, b) => cmp(a, b) || a.key.localeCompare(b.key));
 		count.textContent = `${rows.length} of ${S.papers.length} papers`;
 		grid.className = "grid" + (F.view === "list" ? " list" : "");
 		grid.replaceChildren(...rows.map((p) => {
-			const th = el("div", { class: "thumb", "data-key": p.key }, p.file ? null : el("div", { class: "nopdf" }, p.kind === "book" ? "Book" : "No PDF"));
-			if (p.file) thumbObserver.observe(th);
+			const known = S.thumbUrl[p.key];   // already fetched: shown at once, so typing in the search does not blink the covers
+			const th = el("div", { class: "thumb", "data-key": p.key }, known ? el("img", { src: known, alt: "" }) : p.file ? null : el("div", { class: "nopdf" }, p.kind === "book" ? "Book" : "No PDF"));
+			if (p.file && !known) thumbObserver.observe(th);
 			return el("a", { class: "card", href: p.file ? `#/${encodeURIComponent(p.key)}` : (p.doi ? `https://doi.org/${p.doi}` : p.url || "#/"), target: p.file ? null : "_blank", rel: p.file ? null : "noopener" },
 				th,
 				el("div", { class: "body" },
@@ -515,15 +518,25 @@ async function readerView(key, claimId, quote) {
 	const at = /^p(\d+)$/.exec(claimId || "");   // #/<Key>/p<page>/<quote>: claim ids are hex, so never p<digits>
 	if (at) claimId = null;
 	if (!R || R.key !== key) {
-		R = { key, paper, tab: "claims", panel: !small() || !!claimId };
+		leaveReader();
+		const r = R = { key, paper, tab: "claims", panel: !small() || !!claimId, zoom: 1 }, saved = readPos()[posKey(key)];
 		readerBar();
 		setPanel(R.panel);
-		$("#main").replaceChildren(el("div", { class: "wrap muted" }, `Opening ${paper.title}…`));
+		// a blank page the size the first one will be, so the paper does not jump in
+		$("#main").replaceChildren(el("div", { id: "pages" }, el("div", { id: "sheet" },
+			el("div", { class: "page skeleton", style: `width:${room()}px` }, el("span", {}, `Opening ${paper.title}…`)))));
+		scrollTo(0, 0);
 		const [data] = await Promise.all([S.src.bytes(paper.file || key + ".pdf"), notesOf(key)]);
-		if (R?.key !== key) return;
-		R.doc = await pdfjs.getDocument({ data }).promise;
+		if (R !== r) return;
+		r.doc = await pdfjs.getDocument({ data }).promise;
+		if (R !== r) return void r.doc.destroy();
 		await layout();
+		if (R !== r) return;
 		drawPanel();
+		r.doc.getOutline().then((o) => { if (R === r && o?.length) { r.outline = o; drawPanel(); } }).catch(() => {});
+		// back where the reader left this paper, unless the link names a claim or a quote
+		const P = saved && r.pages[saved[0]];
+		if (P && !claimId && !at && (saved[0] > 1 || saved[1] > 0.02)) scrollTo(0, P.div.offsetTop + saved[1] * P.h - 64);
 	}
 	if (claimId) { R.tab = "claims"; if (!R.panel) togglePanel(true); selectClaim(claimId, true); }
 	if (at) await showQuote(Number(at[1]), quote ? decodeURIComponent(quote) : "");
@@ -581,7 +594,8 @@ function readerBar() {
 		el("span", { class: "pageno hide-sm" }, page, el("span", { class: "of" }, "/ …")),
 		findbox,
 		small() ? btn("search", "Find in paper", () => { findbox.hidden = !findbox.hidden; if (!findbox.hidden) find.focus(); }) : null,
-		btn("minus", "Zoom out", () => zoom(1 / 1.15), { cls: "hide-sm" }), btn("plus", "Zoom in", () => zoom(1.15), { cls: "hide-sm" }),
+		btn("minus", "Zoom out (-)", () => zoom(1 / 1.15), { cls: "hide-sm" }), btn("plus", "Zoom in (+)", () => zoom(1.15), { cls: "hide-sm" }),
+		btn("fit", "Fit the width, or the whole page (0)", () => fitToggle(), { cls: "hide-sm" }),
 		R.boxBtn = S.src.canEdit && !R.study ? btn("box", "Box a figure or table (B)", () => setBoxing(!S.boxing), { label: small() ? null : "Box" }) : null,
 		btn("download", "Download the PDF", () => downloadPdf()),
 		R.panelBtn = btn("panel", R.study ? "Facts, claims and checks" : "Claims and details", () => togglePanel(), { cls: R.panel ? "on" : "" }),
@@ -597,17 +611,49 @@ async function downloadPdf() {   // the PDF as shown: a study's draft, with its 
 }
 
 function togglePanel(on = !R.panel) {
+	const a = !small() && R.pages?.length ? anchorAt(viewMid(), 70) : null;
 	R.panel = on;
 	setPanel(on);
 	R.panelBtn?.classList.toggle("on", on);
-	if (!small()) relayout();
-}
-function pageScale() {   // the drawing scale for S.scale: on a phone relative to the screen's width, on a desktop capped at it
-	const room = document.documentElement.clientWidth - (small() ? 4 : (R.panel ? 380 : 0) + 48);   // clientWidth: no scrollbar
-	return small() ? room / R.base * Math.min(S.scale / 1.2, 3) : Math.min(S.scale, room / R.base);
+	if (a) rescaleAt(a, true);
 }
 
-// every page to the current S.scale without rebuilding: the old drawing is stretched at once and stays
+// ---- zoom: R.zoom is relative to the width of the screen, and 1 (a page as wide as the screen) is how every paper opens
+const ZMIN = 0.25, ZMAX = 4;
+const room = () => document.documentElement.clientWidth - (small() ? 4 : (R.panel ? 380 : 0) + 48);   // clientWidth: no scrollbar
+const viewMid = () => (document.documentElement.clientWidth - (!small() && R.panel ? 380 : 0)) / 2;
+const pageScale = () => room() / R.base * R.zoom;
+function anchorAt(x, y) {   // the page under a point of the screen, and where on it, as fractions of its size
+	let n = 1, best = Infinity;
+	for (let k = 1; k < R.pages.length; k++) {
+		const q = R.pages[k].div.getBoundingClientRect(), d = y < q.top ? q.top - y : y > q.bottom ? y - q.bottom : 0;
+		if (d < best) { best = d; n = k; }
+	}
+	const q = R.pages[n].div.getBoundingClientRect();
+	return { n, x, y, fx: (x - q.left) / q.width, fy: (y - q.top) / q.height };
+}
+function rescaleAt(a, vertical) {   // rescale, with the point of the paper that was under a.x, a.y still there
+	rescale();
+	const P = R.pages[a.n], q = P.div.getBoundingClientRect();
+	if (!vertical) $("#pages").scrollLeft += q.left + a.fx * P.w - a.x;
+	scrollBy(0, q.top + a.fy * P.h - a.y);
+}
+function zoomBy(ratio, a) {
+	const z = Math.min(ZMAX, Math.max(ZMIN, R.zoom * ratio));
+	if (Math.abs(z / R.zoom - 1) < 0.03) return;
+	R.zoom = z;
+	rescaleAt(a);
+}
+function zoom(f) { if (R?.pages?.length) zoomBy(f, anchorAt(viewMid(), innerHeight / 2)); }
+function fitToggle() {   // the width of the screen; from there, the whole page on the screen
+	if (!R?.pages?.length) return;
+	const n = currentPage(), whole = (innerHeight - 64 - 24) / (R.baseH / R.base * room());
+	R.zoom = Math.abs(R.zoom - 1) < 0.02 && whole < 0.97 ? Math.max(ZMIN, whole) : 1;
+	rescale();
+	goPage(n, false);
+}
+
+// every page to the current zoom without rebuilding: the old drawing is stretched at once and stays
 // on top until the sharp one under it is done, so nothing goes blank
 function rescale() {
 	const k = pageScale() / R.scale;
@@ -615,7 +661,7 @@ function rescale() {
 	R.observer.disconnect();
 	for (let n = 1; n < R.pages.length; n++) {
 		const P = R.pages[n];
-		P.w *= k; P.h *= k; P.done = false;
+		P.w *= k; P.h *= k; P.done = false; P.gen++; P.task?.cancel();
 		Object.assign(P.div.style, { width: `${P.w}px`, height: `${P.h}px` });
 		P.div.style.setProperty("--scale-factor", R.scale);
 		P.div.querySelectorAll(".textLayer").forEach((x) => x.remove());
@@ -624,50 +670,90 @@ function rescale() {
 	}
 }
 
-async function relayout() {
-	if (!R?.doc) return;
-	const keep = R.pages.length ? currentPage() : 1;
-	await layout();
-	goPage(keep, false);
+function leaveReader() {   // a paper being closed: its pages stop being watched and its PDF is let go (a study's draft is kept)
+	if (!R || R.study) return;
+	R.observer?.disconnect(); R.far?.disconnect();
+	R.doc?.destroy().catch?.(() => {});
 }
 
 async function layout() {
+	const r = R, doc = r.doc;
+	const pgs = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));   // all at once: a long paper opens no slower
+	if (R !== r) return;
 	const scroller = el("div", { id: "pages" }), box = el("div", { id: "sheet" });
 	scroller.append(box);
 	$("#main").replaceChildren(scroller);
 	pinchZoom(box);
-	R.observer?.disconnect();
-	R.observer = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && renderPage(Number(e.target.dataset.n))), { rootMargin: "1200px 0px" });
-	R.pages = [];
-	const first = await R.doc.getPage(1);
-	R.base = first.getViewport({ scale: 1 }).width;
-	R.scale = pageScale();
-	for (let n = 1; n <= R.doc.numPages; n++) {
-		const vp = (n === 1 ? first : await R.doc.getPage(n)).getViewport({ scale: R.scale });
-		const div = el("div", { class: "page", "data-n": n, style: `width:${vp.width}px;height:${vp.height}px;--scale-factor:${R.scale}` });
+	r.observer?.disconnect(); r.far?.disconnect();
+	// pages near the screen are drawn; pages far from it give their drawing back, so a long paper stays light
+	const mine = (e) => R === r && r.pages[Number(e.target.dataset.n)]?.div === e.target;
+	r.observer = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && mine(e) && renderPage(Number(e.target.dataset.n))), { rootMargin: `${Math.max(800, innerHeight)}px 0px` });
+	r.far = new IntersectionObserver((es) => es.forEach((e) => !e.isIntersecting && mine(e) && evictPage(Number(e.target.dataset.n))), { rootMargin: `${Math.max(2400, innerHeight * 3)}px 0px` });
+	const one = pgs[0].getViewport({ scale: 1 });
+	r.base = one.width; r.baseH = one.height;
+	r.scale = pageScale();
+	r.pages = [];
+	pgs.forEach((pg, i) => {
+		const n = i + 1, vp = pg.getViewport({ scale: r.scale });
+		const div = el("div", { class: "page", "data-n": n, style: `width:${vp.width}px;height:${vp.height}px;--scale-factor:${r.scale}` });
 		box.append(div);
-		R.pages[n] = { div, w: vp.width, h: vp.height, done: false };
-		R.observer.observe(div);
-		if (!R.study) boxDrawing(div, n);
-	}
-	$(".pageno .of")?.replaceChildren(`/ ${R.doc.numPages}`);
-	if (R.study) drawLinks(); else drawHighlights();
+		r.pages[n] = { div, w: vp.width, h: vp.height, done: false, gen: 0 };
+		r.observer.observe(div); r.far.observe(div);
+		if (!r.study) boxDrawing(div, n);
+	});
+	$(".pageno .of")?.replaceChildren(`/ ${doc.numPages}`);
+	if (r.study) drawLinks(); else drawHighlights();
+}
+
+function evictPage(n) {
+	const P = R.pages[n];
+	if (!P || !P.div.querySelector("canvas")) return;
+	P.gen++; P.done = false; P.task?.cancel();
+	P.div.querySelectorAll("canvas, .textLayer").forEach((x) => x.remove());
 }
 
 async function renderPage(n) {
-	const P = R.pages[n];
+	const r = R, P = r.pages[n];
 	if (!P || P.done) return;
 	P.done = true;
-	const page = await R.doc.getPage(n), vp = page.getViewport({ scale: R.scale }), ratio = Math.min(window.devicePixelRatio || 1, 2);
-	const canvas = el("canvas", { width: Math.floor(vp.width * ratio), height: Math.floor(vp.height * ratio) });
-	P.div.prepend(canvas);
-	await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null }).promise;
-	P.div.querySelectorAll("canvas.stale").forEach((c) => c !== canvas && c.remove());
-	if (vp.scale !== R.scale) { P.done = false; return; }   // rescaled while drawing: drawn again when next in view
-	const tl = el("div", { class: "textLayer" });
-	P.div.append(tl);
-	await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: vp }).render();
-	if (R.find?.q) markFindOn(n);
+	const gen = P.gen, live = () => R === r && r.pages[n] === P && P.gen === gen;   // false once rescaled, evicted or closed
+	let canvas;
+	try {
+		const page = await r.doc.getPage(n), vp = page.getViewport({ scale: r.scale });
+		if (!live()) return;
+		// sharp up to twice the screen's pixels, and never more pixels than a browser will give one canvas
+		const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt((small() ? 16e6 : 32e6) / (vp.width * vp.height)));
+		canvas = el("canvas", { width: Math.floor(vp.width * ratio), height: Math.floor(vp.height * ratio), class: P.div.querySelector("canvas") ? null : "fresh" });
+		P.div.prepend(canvas);
+		P.task = page.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null });
+		await P.task.promise;
+		if (!live()) return void canvas.remove();
+		P.div.querySelectorAll("canvas, .textLayer").forEach((c) => c !== canvas && c.remove());
+		const tl = el("div", { class: "textLayer" });
+		P.div.append(tl);
+		await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: vp }).render();
+		if (!live()) return;
+		if (r.find?.q) markFindOn(n);
+		if (!r.study) pageLinks(page, P);
+	} catch (e) {
+		canvas?.remove();
+		if (live()) { P.done = false; console.warn(`page ${n} was not drawn:`, e); }
+	}
+}
+
+// the paper's own links (a citation to its reference, "Fig. 3" to the figure, a web address), once per page
+async function pageLinks(page, P) {
+	if (P.links) return;
+	P.links = true;
+	const vp = page.getViewport({ scale: 1 });
+	for (const a of await page.getAnnotations()) {
+		if (a.subtype !== "Link" || !(a.url || a.dest)) continue;
+		const [x0, y0, x1, y1] = vp.convertToViewportRectangle(a.rect);
+		P.div.append(el("a", { class: "plink", draggable: "false", href: a.url || null, target: a.url ? "_blank" : null, rel: a.url ? "noopener" : null,
+			title: a.url || "Go to this place in the paper",
+			style: `left:${Math.min(x0, x1) / vp.width * 100}%;top:${Math.min(y0, y1) / vp.height * 100}%;width:${Math.abs(x1 - x0) / vp.width * 100}%;height:${Math.abs(y1 - y0) / vp.height * 100}%`,
+			onclick: a.url ? null : (e) => { e.preventDefault(); goDest(a.dest); } }));
+	}
 }
 
 function drawHighlights() {
@@ -686,12 +772,43 @@ function drawHighlights() {
 		style: `left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%` }));
 }
 
-const currentPage = () => { const mid = scrollY + innerHeight / 3; let best = 1; for (let n = 1; n < R.pages.length; n++) if (R.pages[n].div.offsetTop <= mid) best = n; return best; };
+const pageAt = (y) => { let best = 1; for (let n = 1; n < R.pages.length; n++) if (R.pages[n].div.offsetTop <= y) best = n; return best; };
+const currentPage = () => pageAt(scrollY + innerHeight / 3);
 function goPage(n, smooth = true) {
 	n = Math.max(1, Math.min(R.doc.numPages, n || 1));
 	scrollTo({ top: R.pages[n].div.offsetTop - 64, behavior: smooth ? "smooth" : "auto" });
 }
-addEventListener("scroll", () => { if (R?.pageInput && document.activeElement !== R.pageInput && R.pages.length) R.pageInput.value = currentPage(); }, { passive: true });
+
+// while reading: the page number, a line under the bar for how far through the paper, and (on a phone, where
+// the bar has no page number) the page in a corner while the paper moves; once a frame at most
+const progress = el("div", { id: "progress" }), pill = el("div", { id: "pagepill" });
+document.body.append(progress, pill);
+let scrollFrame = 0;
+addEventListener("scroll", () => { scrollFrame ||= requestAnimationFrame(() => { scrollFrame = 0; onScroll(); }); }, { passive: true });
+function onScroll() {
+	if (!R?.pages?.length) return;
+	const n = currentPage(), max = document.documentElement.scrollHeight - innerHeight;
+	if (R.pageInput && document.activeElement !== R.pageInput) R.pageInput.value = n;
+	progress.style.transform = `scaleX(${max > 0 ? Math.min(1, scrollY / max) : 0})`;
+	if (small()) {
+		pill.textContent = `${n} / ${R.doc.numPages}`;
+		pill.classList.add("on");
+		clearTimeout(pill.t); pill.t = setTimeout(() => pill.classList.remove("on"), 1200);
+	}
+	clearTimeout(savePos.t); savePos.t = setTimeout(savePos, 400);
+}
+
+// where each paper was left (on this device): the page at the top of the screen and how far down it
+const posKey = (key) => `${S.src.repo}:${key}`;
+const readPos = () => { try { return JSON.parse(store.get("ps.pos", "{}")) || {}; } catch { return {}; } };
+function savePos() {
+	if (!R?.pages?.length || R.study) return;
+	const n = pageAt(scrollY + 64), P = R.pages[n], all = readPos();
+	all[posKey(R.key)] = [n, Math.round(Math.max(0, Math.min(1, (scrollY + 64 - P.div.offsetTop) / P.h)) * 1e3) / 1e3, Date.now()];
+	const keys = Object.keys(all);
+	if (keys.length > 300) keys.sort((a, b) => all[a][2] - all[b][2]).slice(0, keys.length - 300).forEach((k) => delete all[k]);
+	store.set("ps.pos", JSON.stringify(all));
+}
 
 function selectClaim(id, scroll) {
 	R.sel = id;
@@ -722,7 +839,13 @@ function drawPanel() {
 	const p = R.paper, notes = (S.notes[R.key] || []).slice().sort((a, b) => a.page - b.page || (a.rects?.[0]?.[1] || 0) - (b.rects?.[0]?.[1] || 0));
 	const tab = (id, label) => el("button", { class: "ptab" + (R.tab === id ? " on" : ""), onclick: () => { R.tab = id; drawPanel(); } }, label);
 	let body;
-	if (R.tab === "details") {
+	if (R.tab === "contents" && !R.outline) R.tab = "claims";
+	if (R.tab === "contents") {   // the PDF's own outline: a tap goes to the section
+		const rows = (items, depth) => items.flatMap((it) => [
+			it.dest ? el("button", { class: "toc d" + depth, onclick: () => { if (small()) togglePanel(false); goDest(it.dest); } }, it.title) : el("div", { class: "toc d" + depth }, it.title),
+			...(depth < 3 ? rows(it.items || [], depth + 1) : [])]);
+		body = el("div", { class: "tocs" }, rows(R.outline, 0));
+	} else if (R.tab === "details") {
 		const row = (k, v) => v ? [el("dt", {}, k), el("dd", {}, v)] : [];
 		body = el("div", { class: "details" },
 			el("h2", {}, p.title),
@@ -736,7 +859,7 @@ function drawPanel() {
 			: el("p", { class: "empty" }, "No claims on this paper yet.", S.src.canEdit ? [el("br"), "Select a sentence and press ", el("b", {}, "Claim"), ", or press ", el("b", {}, "Box"), " to mark a figure or table."] : null));
 	}
 	const grip = el("div", { class: "grip", onclick: () => $("#panel").classList.toggle("tall") });
-	$("#panel").replaceChildren(grip, el("div", { class: "ptabs" }, tab("claims", `Claims${notes.length ? " · " + notes.length : ""}`), tab("details", "Details"), el("span", { class: "grow" }),
+	$("#panel").replaceChildren(grip, el("div", { class: "ptabs" }, tab("claims", `Claims${notes.length ? " · " + notes.length : ""}`), R.outline ? tab("contents", "Contents") : null, tab("details", "Details"), el("span", { class: "grow" }),
 		small() ? btn("close", "Close", () => togglePanel(false)) : null), el("div", { class: "pbody" }, body));
 }
 
@@ -748,9 +871,10 @@ async function runFind(q) {
 	R.find.q = q.trim();
 	if (!R.find.q) return;
 	const want = fold(R.find.q);
-	for (let n = 1; n <= R.doc.numPages; n++) {
-		const tc = await (await R.doc.getPage(n)).getTextContent();
-		const text = fold(tc.items.map((i) => i.str + (i.hasEOL ? " " : "")).join(""));
+	const r = R, texts = (r.texts ??= []);   // each page's text is read once, so a second search is immediate
+	for (let n = 1; n <= r.doc.numPages; n++) {
+		const text = await (texts[n] ??= r.doc.getPage(n).then((p) => p.getTextContent()).then((tc) => fold(tc.items.map((i) => i.str + (i.hasEOL ? " " : "")).join(""))));
+		if (R !== r) return;
 		let i = -1, k = 0;
 		while ((i = text.indexOf(want, i + 1)) !== -1) R.find.hits.push({ page: n, k: k++ });
 	}
@@ -890,47 +1014,46 @@ function pinchZoom(box) {
 	box.addEventListener("touchstart", (e) => {
 		if (e.touches.length !== 2 || S.boxing || !R?.pages.length) return;
 		const [x, y] = mid(e.touches), r = box.getBoundingClientRect();
-		// the page under the fingers, and where on it, as fractions of its size
-		let n = 1, best = Infinity;
-		for (let k = 1; k < R.pages.length; k++) {
-			const q = R.pages[k].div.getBoundingClientRect(), d = y < q.top ? q.top - y : y > q.bottom ? y - q.bottom : 0;
-			if (d < best) { best = d; n = k; }
-		}
-		const q = R.pages[n].div.getBoundingClientRect();
-		g = { d0: dist(e.touches), x, y, ratio: 1, n, fx: (x - q.left) / q.width, fy: (y - q.top) / q.height };
+		g = { d0: dist(e.touches), ratio: 1, a: anchorAt(x, y) };
 		box.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
 		box.style.willChange = "transform";
 	}, { passive: true });
 	box.addEventListener("touchmove", (e) => {
 		if (!g || e.touches.length !== 2) return;
 		e.preventDefault();
-		g.ratio = Math.min(4 / S.scale, Math.max(0.5 / S.scale, dist(e.touches) / g.d0));
+		g.ratio = Math.min(ZMAX / R.zoom, Math.max(ZMIN / R.zoom, dist(e.touches) / g.d0));
 		if (!g.frame) g.frame = requestAnimationFrame(() => { if (g) { box.style.transform = `scale(${g.ratio})`; g.frame = 0; } });
 	}, { passive: false });
 	const end = async () => {
 		if (!g) return;
-		const { x, y, ratio, n, fx, fy, frame } = g;
+		const { a, ratio, frame } = g;
 		g = null;
 		cancelAnimationFrame(frame);
 		box.style.transform = ""; box.style.willChange = "";
-		if (Math.abs(ratio - 1) < 0.03) return;
-		S.scale = Math.min(4, Math.max(0.5, S.scale * ratio));
-		store.set("ps.scale", S.scale);
-		rescale();
-		const P = R.pages[n], q = P.div.getBoundingClientRect();
-		$("#pages").scrollLeft += q.left + fx * P.w - x;
-		scrollBy(0, q.top + fy * P.h - y);
+		zoomBy(ratio, a);
 	};
 	box.addEventListener("touchend", end);
 	box.addEventListener("touchcancel", end);
 }
 
-async function zoom(f) {
-	if (!R) return;
-	S.scale = Math.min(4, Math.max(0.5, S.scale * f));
-	store.set("ps.scale", S.scale);
-	await relayout();
-}
+// Ctrl and the wheel (a trackpad's pinch arrives as the same) zoom the paper about the pointer: the pages
+// scale as the wheel turns and are drawn sharp once it rests
+let wheelZoom = null;
+addEventListener("wheel", (e) => {
+	const box = e.ctrlKey && R?.pages?.length && e.target.closest?.("#sheet");
+	if (!box) return;
+	e.preventDefault();
+	if (!wheelZoom) {
+		const r = box.getBoundingClientRect();
+		wheelZoom = { a: anchorAt(e.clientX, e.clientY), ratio: 1 };
+		box.style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`;
+	}
+	const w = wheelZoom;
+	w.ratio = Math.min(ZMAX / R.zoom, Math.max(ZMIN / R.zoom, w.ratio * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0022))));
+	box.style.transform = `scale(${w.ratio})`;
+	clearTimeout(w.t);
+	w.t = setTimeout(() => { wheelZoom = null; box.style.transform = ""; if (box.isConnected) zoomBy(w.ratio, w.a); }, 160);
+}, { passive: false });
 
 // ---- a study's manuscript (?study=owner/repo) ----------------------------------------------
 // A repository laid out like the study template: step3_outputs/sources.py writes
@@ -982,9 +1105,10 @@ async function studyView(kind, ref) {
 		try { await Promise.all([loadStudy(), S.loading]); } catch (e) { return studyError(e); }
 	}
 	if (S.studyR) {   // back from a paper: the same draft, where it was
-		if (R !== S.studyR) { R = S.studyR; readerBar(); setPanel(R.panel); if (R.doc) { await layout(); scrollTo(0, R.y || 0); } drawPanel(); }
+		if (R !== S.studyR) { leaveReader(); R = S.studyR; readerBar(); setPanel(R.panel); if (R.doc) { await layout(); scrollTo(0, R.y || 0); } drawPanel(); }
 	} else {
-		R = S.studyR = { study: true, key: "", paper: {}, tab: "facts", panel: !small() || !!kind, pages: [], links: [] };
+		leaveReader();
+		R = S.studyR = { study: true, key: "", paper: {}, tab: "facts", panel: !small() || !!kind, pages: [], links: [], zoom: 1 };
 		readerBar();
 		setPanel(R.panel);
 		drawPanel();
@@ -1159,15 +1283,16 @@ async function goDest(dest) {   // a \ref or a citation: the place in this PDF i
 	if (!d) return;
 	const n = (await R.doc.getPageIndex(d[0])) + 1, P = R.pages[n];
 	if (!P) return;
+	const top = d[1]?.name === "XYZ" ? d[3] : /^FitB?H$/.test(d[1]?.name) ? d[2] : null;   // how far up the page it lands, where the PDF says
 	let y = 0;
-	if (d[1]?.name === "XYZ" && d[3] != null) y = (await R.doc.getPage(n)).getViewport({ scale: R.scale }).convertToViewportPoint(0, d[3])[1];
+	if (top != null) y = (await R.doc.getPage(n)).getViewport({ scale: R.scale }).convertToViewportPoint(0, top)[1];
 	backTo(scrollY);
 	scrollTo({ top: P.div.offsetTop + y - 80, behavior: "smooth" });
-	if (d[1]?.name === "XYZ" && d[3] != null) {   // once the scroll has landed, so the highlight is seen
+	if (top != null) {   // once the scroll has landed, so the highlight is seen
 		let last = -1, still = 0, t0 = performance.now();
 		const wait = () => {   // until the page has not moved for a few frames (scrollend is not reliable here)
 			still = scrollY === last ? still + 1 : 0; last = scrollY;
-			if (still >= 6 || performance.now() - t0 > 6000) markDest(n, d[3], y); else requestAnimationFrame(wait);
+			if (still >= 6 || performance.now() - t0 > 6000) markDest(n, top, y); else requestAnimationFrame(wait);
 		};
 		requestAnimationFrame(wait);
 	}
@@ -1474,8 +1599,8 @@ async function route() {
 	const [, a, b, c] = location.hash.replace(/^#/, "").split("/");
 	try {
 		if (S.study && (!a || a === "fact" || a === "claim")) return await studyView(a ? a : null, a === "fact" ? decodeURIComponent(b) : a === "claim" ? `${decodeURIComponent(b)}/${c}` : null);
-		if (!a || a === "library") { R = null; return libraryView(); }
-		if (a === "claims") { R = null; return await claimsView(); }
+		if (!a || a === "library") { leaveReader(); R = null; return libraryView(); }
+		if (a === "claims") { leaveReader(); R = null; return await claimsView(); }
 		return await readerView(decodeURIComponent(a), b, c);
 	} catch (e) { $("#main").replaceChildren(el("div", { class: "wrap" }, el("p", {}, "Could not open this: " + e.message), el("a", { href: "#/" }, "Back to the library"))); }
 }
@@ -1499,11 +1624,22 @@ async function start() {
 addEventListener("hashchange", route);
 document.addEventListener("selectionchange", () => { clearTimeout(placePop.t); placePop.t = setTimeout(placePop, 180); });
 addEventListener("keydown", (e) => {
-	if (e.target.closest?.("input, textarea, select, dialog") || !R) return;
+	if (e.target.closest?.("input, textarea, select, dialog")) return;
+	if (!R) {   // the library and the claims page: / goes to the search
+		const q = e.key === "/" && $(".search input");
+		if (q) { e.preventDefault(); q.focus(); }
+		return;
+	}
+	if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+		if (e.key === "+" || e.key === "=") zoom(1.15);
+		else if (e.key === "-") zoom(1 / 1.15);
+		else if (e.key === "0") fitToggle();
+	}
 	if ((e.key === "b" || e.key === "B") && S.src.canEdit && !R.study) setBoxing(!S.boxing);
 	if (e.key === "Escape") { setBoxing(false); $("#pop").hidden = true; }
 	if ((e.ctrlKey || e.metaKey) && e.key === "f" && R.find) { e.preventDefault(); R.find.input.closest(".findbox").hidden = false; R.find.input.focus(); }
 });
 let lastW = innerWidth;
-addEventListener("resize", () => { clearTimeout(relayout.t); relayout.t = setTimeout(() => { if (R?.doc && Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; relayout(); } }, 250); });
+let resizeT = 0;   // a new width (a window resized, a phone turned): the pages follow it, at the same place in the paper
+addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (R?.pages?.length && innerWidth !== lastW) { lastW = innerWidth; rescaleAt(anchorAt(viewMid(), 70), true); } }, 200); });
 start();
