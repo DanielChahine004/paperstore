@@ -311,4 +311,5 @@ button.toc:hover { background: var(--sunk); }
 .edcard.sel .edtext, .edcard.gone .edtext { display: block; }
 .edgroup details summary { cursor: pointer; font-size: 13px; color: var(--muted); margin: 0 0 6px; }
 #panel .ptab { white-space: nowrap; }
-@media (max-width: 760px) { #panel .ptabs { gap: 0; padding-left: 6px; padding-right: 6px; } #panel .ptab { padding: 8px 5px; font-size: 13px; } }
+#panel .ptabs { gap: 0; padding-left: 6px; padding-right: 6px; }
+#panel .ptab { padding: 8px 5px; font-size: 13px; }

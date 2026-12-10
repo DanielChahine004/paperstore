@@ -1140,7 +1140,7 @@ async function studyView(kind, ref) {
 async function scanLinks() {   // every link in the draft: a fact, a claim, a place in the paper, or a web address
 	const out = [], st = S.study;
 	const eds = (st.edits?.edits || []).filter((e) => e.intact && e.tex);
-	for (const e of eds) { e.runs = runsOf(e.tex); e.bands = []; e.open = false; e.done = !e.runs.length; }
+	for (const e of eds) { e.runs = runsOf(e.tex, true); e.bands = []; e.open = false; e.done = !e.runs.length; }
 	let before = null;   // the page before: { n, page, vp, T (its text, read when first needed) }
 	for (let n = 1; n <= R.doc.numPages; n++) {
 		const page = await R.doc.getPage(n), vp = page.getViewport({ scale: 1 });
@@ -1178,28 +1178,58 @@ async function scanLinks() {   // every link in the draft: a fact, a claim, a pl
 	return out;
 }
 
-// where each edited sentence stands in the draft: found by its words as a claim's sentence is, here with
-// no mark to start from; one that runs over a page break is marked on both pages
+// where each edited sentence stands in the draft: found by its runs of plain words, in order, as a claim's
+// sentence is (here with no mark to start from). A candidate counts only if every run follows the one before
+// within a short gap, so a sentence that merely begins like another is not taken for it. One that runs over a
+// page break is marked on both pages.
+const GAP = 300;   // characters of math, citations or numbers between two runs of words
+function matchEdit(text, runs, pend) {   // { start, end }: the whole sentence on this page; { start, open: k }: run k and the rest are on the next page; or null
+	const first = runs[0].slice(0, 30);
+	for (let start = text.indexOf(first); start >= 0; start = text.indexOf(first, start + 1)) {
+		let pos = start;
+		for (let k = 0; k < runs.length; k++) {
+			const r = runs[k], a = text.indexOf(r.slice(0, 24), pos);
+			if (a < 0 || a - pos > GAP) {   // the page ends inside this run or between two runs: the rest is on the next page
+				if (pend - pos < r.length + GAP) return { start, open: k };
+				break;
+			}
+			if (k === runs.length - 1 || r.length > 24) {
+				const t = text.indexOf(r.slice(-24), a);
+				const tl = Math.min(24, r.length);
+				if (t < 0 || t + tl - a > r.length + 40) {
+					if (pend - a < r.length + 40) return { start, open: k };   // this run is cut by the page's end
+					break;
+				}
+				pos = t + tl;
+			} else pos = a + r.length;
+			if (k === runs.length - 1) return { start, end: pos };
+		}
+	}
+	return null;
+}
 function findEdits(eds, T, vp, n) {
+	let pend = T.text.length;
+	while (pend > 0 && /[0-9]/.test(T.text[pend - 1])) pend--;   // the page number at its foot
 	for (const e of eds) {
 		if (e.done) continue;
-		const tail = e.runs.at(-1).slice(-24);
-		if (e.open) {   // begun on the page before: its end is at the top of this page
-			const t = T.text.indexOf(tail);
+		if (e.open !== false) {   // begun on the page before: the rest is at the top of this page
+			const k = e.open, rest = e.runs.slice(k), tail = e.runs.at(-1).slice(-24);
+			let pos = 0, ok = true;
+			for (let j = 1; j < rest.length; j++) {
+				const a = T.text.indexOf(rest[j].slice(0, 24), pos);
+				if (a < 0 || a - pos > 2000) { ok = false; break; }
+				pos = a;
+			}
+			const t = ok ? T.text.indexOf(tail, pos) : -1;
 			e.open = false; e.done = true;
-			if (t >= 0 && t < 2000) e.bands.push({ page: n, lines: rangeLines(T, vp, 0, t + tail.length) });
+			if (t >= 0 && t < 2000 + pos) e.bands.push({ page: n, lines: rangeLines(T, vp, 0, t + Math.min(24, e.runs.at(-1).length)) });
 			else e.bands = [];
 			continue;
 		}
-		let head = e.runs[0].slice(0, 30), start = T.text.indexOf(head);
-		if (start < 0) { head = e.runs[0].slice(0, 14); start = T.text.indexOf(head); }
-		if (start < 0) continue;
-		const t = T.text.indexOf(tail, start);
-		if (t >= 0 && t - start < 2000) { e.bands.push({ page: n, lines: rangeLines(T, vp, start, t + tail.length) }); e.done = true; continue; }
-		let pend = T.text.length;
-		while (pend > start && /[0-9]/.test(T.text[pend - 1])) pend--;   // the page number at its foot
-		e.bands.push({ page: n, lines: rangeLines(T, vp, start, pend) });
-		e.open = true;
+		const m = matchEdit(T.text, e.runs, pend);
+		if (!m) continue;
+		if (m.end !== undefined) { e.bands.push({ page: n, lines: rangeLines(T, vp, m.start, m.end) }); e.done = true; }
+		else { e.bands.push({ page: n, lines: rangeLines(T, vp, m.start, pend) }); e.open = m.open; }
 	}
 }
 
@@ -1217,10 +1247,11 @@ function pageStream(tc) {
 // a claim's sentence as the PDF prints its words: facts filled in; math, citations and references
 // cut out (the PDF prints them differently), leaving the runs of plain words to look for
 function proseRuns(u) { return runsOf(u.sentence); }
-function runsOf(sentence) {
-	const s = sentence.replace(/\\fact\{([^}]*)\}/g, (_, n) => S.study.data.facts[n]?.value ?? "")
+function runsOf(sentence, bracesBreak) {   // bracesBreak: a brace ends a run too (an edit's text may span the end of one command and the start of another)
+	const s0 = sentence.replace(/\\fact\{([^}]*)\}/g, (_, n) => S.study.data.facts[n]?.value ?? "")
 		.replace(/\$[^$]*\$/g, "|").replace(/\\(?:claim\*?|cite[a-z]*\*?|ref|eqref|autoref|cref|Cref)(?:\[[^\]]*\])*\{[^}]*\}/g, "|")
 		.replace(/\\[A-Za-z]+/g, " ").replace(/\\./g, " ");
+	const s = bracesBreak ? s0.replace(/[{}]/g, "|") : s0;
 	return s.split("|").map((x) => x.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "")).filter((x) => x.length >= 8);
 }
 
@@ -1331,7 +1362,7 @@ function editsPanel() {
 	const shown = el("input", { type: "checkbox", id: "edshow", "aria-label": "Show the marks in the draft", checked: !R.edHide,
 		onchange: (ev) => { R.edHide = !ev.target.checked; drawLinks(); } });
 	const card = (e, i) => el("div", { class: `edcard${R.edSel === i ? " sel" : ""}`, onclick: () => pickEdit(i, true), title: "Find it in the draft" },
-		el("div", { class: "muted edwhen" }, `${e.date} · ${e.file ? `${e.file}:${e.line}` : "text since changed"}`), el("div", { class: "edtext" }, e.sentence));
+		el("div", { class: "muted edwhen" }, `${e.date} · ${e.file ? `${e.file}:${e.line}` : "text since changed"}`), el("div", { class: "edtext" }, texText(e.sentence)));
 	return [el("label", { class: "edswitch" }, shown, " Show the marks in the draft"),
 		...people.map((p) => {
 			const mine = E.edits.map((e, i) => [e, i]).filter(([e]) => e.by === p.name), live = mine.filter(([e]) => e.intact), gone = mine.filter(([e]) => !e.intact);
@@ -1340,7 +1371,7 @@ function editsPanel() {
 				el("h3", {}, el("span", { class: "edbar" }), p.name, el("span", { class: "muted" }, ` · ${live.length} sentence${live.length === 1 ? "" : "s"} in the draft`)),
 				...live.map(([e, i]) => card(e, i)),
 				gone.length ? el("details", {}, el("summary", {}, `${gone.length} since changed`),
-					...gone.map(([e]) => el("div", { class: "edcard gone" }, el("div", { class: "muted edwhen" }, e.date), el("div", { class: "edtext" }, e.sentence)))) : null);
+					...gone.map(([e]) => el("div", { class: "edcard gone" }, el("div", { class: "muted edwhen" }, e.date), el("div", { class: "edtext" }, texText(e.sentence))))) : null);
 		})];
 }
 

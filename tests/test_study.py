@@ -238,3 +238,58 @@ def test_a_study_without_edits_shows_no_tab(page, gh):
     assert page.locator("#panel .ptab", has_text="Edits").count() == 0
     assert page.locator(".edmark").count() == 0
     assert not page.errors
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+def test_all_four_tabs_fit_inside_the_panel(gh, width):
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": width, "height": 812})
+        ctx.add_init_script("localStorage.setItem('ps.token', 'fake')")
+        pg = ctx.new_page()
+        pg.goto(f"{gh.url}?study={STUDY}#/")
+        pg.locator(".edmark").wait_for(state="attached", timeout=30000)
+        if width < 760:
+            pg.locator("button[title*='Facts, claims']").click()
+        tab = pg.locator("#panel .ptab", has_text="Edits")
+        tab.wait_for()
+        t, panel = tab.bounding_box(), pg.locator("#panel").bounding_box()
+        assert t["x"] + t["width"] <= panel["x"] + panel["width"] + 0.5, f"Edits tab ends at {t['x'] + t['width']}, panel at {panel['x'] + panel['width']}"
+        assert pg.locator("#panel .ptab", has_text="Edits").inner_text().replace("\n", " ") == "Edits · 2", "the count is not cut off"
+        assert pg.locator("#panel .ptabs").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), "the tab row does not overflow"
+        browser.close()
+
+
+def test_a_sentence_over_a_page_break_is_marked_on_both_pages_and_a_look_alike_is_not(page, gh):
+    doc = fitz.open()
+    doc.new_page(width=400, height=300)
+    doc.new_page(width=400, height=300)
+    p1, p2 = doc[0], doc[1]
+    p1.insert_text((40, 60), "Design B reaches 99 kcps/MBq in a different setting.", fontsize=11)   # begins as the edited sentence does
+    p1.insert_text((40, 280), "Design B reaches 99 kcps/MBq and then keeps rising", fontsize=11)
+    p2.insert_text((40, 40), "steadily across the page break, as measured.", fontsize=11)
+    doc.save(gh.repos[STUDY]["drafts"] / "paper" / "draft.pdf")
+    edits = json.loads((gh.repos[STUDY]["main"] / "report" / "edits-paper.json").read_text())
+    edits["edits"][0].update(sentence="Design B reaches 99 kcps/MBq and then keeps rising steadily across the page break, as measured.",
+                             tex="Design B reaches 99\\,kcps/MBq and then keeps rising steadily across the page break, as measured.")
+    (gh.repos[STUDY]["main"] / "report" / "edits-paper.json").write_text(json.dumps(edits))
+    page.goto(f"{gh.url}?study={STUDY}#/")
+    page.locator(".edmark").first.wait_for(state="attached", timeout=30000)
+    page.wait_for_timeout(1500)
+    pages = page.eval_on_selector_all(".edmark", "e => e.map(m => m.closest('.page').dataset.n)")
+    assert sorted(pages) == ["1", "2"], f"one line on each page, none under the look-alike on page 1 (got {pages})"
+    top = page.locator(".page[data-n='1'] .edmark").bounding_box()["y"] - page.locator(".page[data-n='1']").bounding_box()["y"]
+    assert top > 200, "page 1's mark is at the foot, not under the look-alike at the top"
+    assert not page.errors
+
+
+def test_a_sentence_that_only_begins_like_one_in_the_draft_is_not_marked(page, gh):
+    edits = json.loads((gh.repos[STUDY]["main"] / "report" / "edits-paper.json").read_text())
+    edits["edits"][0].update(sentence="Design B reaches a plateau that is never exceeded elsewhere.",
+                             tex="Design B reaches a plateau that is never exceeded elsewhere.")
+    (gh.repos[STUDY]["main"] / "report" / "edits-paper.json").write_text(json.dumps(edits))
+    page.goto(f"{gh.url}?study={STUDY}#/")
+    page.locator(".srclink.k-fact").wait_for(timeout=30000)
+    page.wait_for_timeout(1000)
+    assert page.locator(".edmark").count() == 0, "the draft has no such sentence, only one with the same first words"
+    assert not page.errors
