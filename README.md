@@ -79,6 +79,11 @@ browser, so the site holds no papers, and it works on a phone.
   `report/sources-<paper>.json` (written by the study's `sources.py`) from
   `main` and `<paper>/draft.pdf` from the `drafts` branch (published by its
   CI); add the study's repository to the GitHub App so the viewer may read it.
+  If the repository also has `report/edits-<paper>.json` (written by study-kit
+  at each Overleaf pull), the sentences other people wrote on Overleaf are
+  underlined in the draft, one hue per person (name on hover or tap), and an
+  Edits tab lists them by person, with the wording since changed folded below
+  and a switch to hide the underlines.
 
 ## Your own store
 

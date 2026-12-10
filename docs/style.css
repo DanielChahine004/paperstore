@@ -293,3 +293,22 @@ button.toc:hover { background: var(--sunk); }
 
 /* a study on a phone: three tabs and four buttons fit the bar */
 @media (max-width: 760px) { #bar .tab { padding: 6px 7px; } #bar .brand { margin-right: 4px; } }
+
+/* sentences other people wrote on Overleaf: a quiet underline in the person's hue, beneath the claims' highlights */
+.edmark { position: absolute; z-index: 2; border-bottom: 2.5px solid var(--ed); cursor: pointer; }
+.edmark.sel { border-bottom-width: 4px; }
+.edmark.flash { animation: srcflash .7s ease-in-out 3; }
+.edswitch { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin: 0 0 10px; cursor: pointer; }
+.edswitch input { width: auto; margin: 0; }
+.edgroup { margin-bottom: 14px; }
+.edgroup h3 { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 650; margin: 0 0 6px; }
+.edbar { width: 4px; align-self: stretch; min-height: 16px; border-radius: 2px; background: var(--ed); }
+.edcard { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--ed); border-radius: var(--radius); padding: 8px 10px; margin-bottom: 6px; cursor: pointer; font-size: 13px; }
+.edcard.sel { border-color: var(--ed); box-shadow: 0 0 0 1px var(--ed); }
+.edcard.gone { cursor: default; opacity: .8; }
+.edwhen { font-size: 12px; overflow-wrap: anywhere; }
+.edtext { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.edcard.sel .edtext, .edcard.gone .edtext { display: block; }
+.edgroup details summary { cursor: pointer; font-size: 13px; color: var(--muted); margin: 0 0 6px; }
+#panel .ptab { white-space: nowrap; }
+@media (max-width: 760px) { #panel .ptabs { gap: 0; padding-left: 6px; padding-right: 6px; } #panel .ptab { padding: 8px 5px; font-size: 13px; } }

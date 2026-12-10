@@ -1,0 +1,12 @@
+{"paper": "paper", "remote": "overleaf", "head": "9f3c2ab",
+ "own": ["Test Author"],
+ "authors": [{"name": "Robin Vale", "own": false, "commits": 2, "last": "2026-11-17"}],
+ "edits": [
+  {"by": "Robin Vale", "date": "2026-11-17", "commit": "9f3c2ab",
+   "sentence": "Design B reaches 99 kcps/MBq.", "intact": true,
+   "file": "paper/main.tex", "line": 24,
+   "tex": "Design B reaches 99\\,kcps/MBq \\claim{AbiAkl2023/4dd4a4}."},
+  {"by": "Robin Vale", "date": "2026-11-03", "commit": "41d7e08",
+   "sentence": "The crystal is cut from a single boule.", "intact": false,
+   "file": null, "line": null, "tex": null}
+ ]}

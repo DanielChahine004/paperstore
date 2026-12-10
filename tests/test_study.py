@@ -71,6 +71,7 @@ def gh(tmp_path):
     main, drafts = tmp_path / "main", tmp_path / "drafts"
     (main / "report").mkdir(parents=True)
     (main / "report" / "sources-paper.json").write_text(json.dumps(sources()))
+    shutil.copy(DEMO / "report" / "edits-paper.json", main / "report" / "edits-paper.json")   # the demo's edits by an invented person
     (main / "step3_outputs").mkdir()
     (main / "step3_outputs" / "facts.py").write_text(FACTS)
     (main / "results").mkdir()
@@ -190,4 +191,50 @@ def test_a_repository_it_cannot_read_says_how_to_allow_it(page, gh):
     assert page.get_by_role("link", name="add the repository to the app").count() == 1
     page.get_by_role("link", name="Open the library instead").click()
     page.locator(".card").first.wait_for(timeout=10000)
+    assert not page.errors
+
+
+def test_a_sentence_edited_on_overleaf_is_marked_and_listed(page, gh):
+    page.goto(f"{gh.url}?study={STUDY}#/")
+    mark = page.locator(".edmark")
+    mark.first.wait_for(state="attached", timeout=30000)
+    page.locator(".srchl.bad").first.wait_for(timeout=30000)   # the claim B sentence: the edited one
+    assert mark.count() == 1, "one sentence marked, one line"
+    m, b = mark.bounding_box(), page.locator(".srchl.bad").bounding_box()
+    assert abs(m["y"] + m["height"] - (b["y"] + b["height"])) < 6 and m["x"] >= b["x"] - 2 and m["width"] > 150, "under the Design B sentence, not Design A"
+    assert "Robin Vale" in mark.get_attribute("title") and "2026-11-17" in mark.get_attribute("title")
+    page.locator("#panel .ptab", has_text="Edits").click()
+    group = page.locator("#panel .edgroup")
+    assert group.count() == 1 and "Robin Vale" in group.inner_text() and "1 sentence" in group.inner_text()
+    assert "Design B reaches 99 kcps/MBq." in group.locator(".edcard").first.inner_text()
+    changed = group.locator("details")
+    assert "1 since changed" in changed.locator("summary").inner_text()
+    assert "single boule" in changed.text_content() and "2026-11-03" in changed.text_content()
+    page.get_by_label("Show the marks in the draft").uncheck()
+    assert page.locator(".edmark").count() == 0
+    page.get_by_label("Show the marks in the draft").check()
+    assert page.locator(".edmark").count() == 1
+    assert not page.errors
+
+
+def test_the_edit_mark_survives_a_redraw_and_fits_a_phone(gh):
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 375, "height": 812})
+        ctx.add_init_script("localStorage.setItem('ps.token', 'fake')")
+        pg = ctx.new_page()
+        pg.goto(f"{gh.url}?study={STUDY}#/")
+        pg.locator(".edmark").wait_for(state="attached", timeout=30000)
+        pg.locator(".srclink.k-fact").click()   # draws the links again
+        assert pg.locator(".edmark").count() == 1
+        assert pg.evaluate("document.documentElement.scrollWidth") <= 375
+        browser.close()
+
+
+def test_a_study_without_edits_shows_no_tab(page, gh):
+    (gh.repos[STUDY]["main"] / "report" / "edits-paper.json").unlink()
+    page.goto(f"{gh.url}?study={STUDY}#/")
+    page.locator(".srclink.k-fact").wait_for(timeout=30000)
+    assert page.locator("#panel .ptab", has_text="Edits").count() == 0
+    assert page.locator(".edmark").count() == 0
     assert not page.errors

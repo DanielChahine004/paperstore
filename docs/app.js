@@ -1077,6 +1077,13 @@ async function loadStudy() {
 	st.data = sheets[st.papers.indexOf(st.paper)];
 	if (!st.data.facts) throw new Error(`report/sources-${st.paper}.json could not be read`);
 	st.bySlug = Object.fromEntries(Object.entries(st.data.facts).map(([name, f]) => [f.slug, name]));
+	// report/edits-<paper>.json (written by study-kit at each Overleaf pull): the sentences other people wrote there. No file: no feature.
+	const et = await st.src.text(`report/edits-${st.paper}.json`);
+	st.edits = null;
+	if (et != null) {
+		try { st.edits = JSON.parse(et); } catch (e) { throw new Error(`report/edits-${st.paper}.json could not be read (${e.message})`); }
+		if (!Array.isArray(st.edits.edits)) throw new Error(`report/edits-${st.paper}.json has no "edits" list`);
+	}
 }
 
 function studyError(e) {
@@ -1132,6 +1139,8 @@ async function studyView(kind, ref) {
 
 async function scanLinks() {   // every link in the draft: a fact, a claim, a place in the paper, or a web address
 	const out = [], st = S.study;
+	const eds = (st.edits?.edits || []).filter((e) => e.intact && e.tex);
+	for (const e of eds) { e.runs = runsOf(e.tex); e.bands = []; e.open = false; e.done = !e.runs.length; }
 	let before = null;   // the page before: { n, page, vp, T (its text, read when first needed) }
 	for (let n = 1; n <= R.doc.numPages; n++) {
 		const page = await R.doc.getPage(n), vp = page.getViewport({ scale: 1 });
@@ -1147,8 +1156,10 @@ async function scanLinks() {   // every link in the draft: a fact, a claim, a pl
 			if (c) out.at(-1).pdf = a.rect;
 		}
 		const claims = out.filter((L) => L.page === n && L.kind === "claim");
+		const T = claims.length || eds.some((e) => !e.done) ? pageStream(await page.getTextContent()) : null;
+		if (T) findEdits(eds, T, vp, n);
 		if (claims.length) {   // each claim's sentence, highlighted in the text as the paper store highlights a quote
-			const text = pageStream(await page.getTextContent());
+			const text = T;
 			for (const L of claims) {
 				const uses = S.study.data.claims.flatMap((u, i) => (u.refs.includes(L.ref) ? [i] : []));
 				let found = null;
@@ -1162,9 +1173,34 @@ async function scanLinks() {   // every link in the draft: a fact, a claim, a pl
 				if (found) { L.lines = found.lines; L.prevLines = found.prev; } else L.use = uses[0];
 			}
 		}
-		before = { n, page, vp };
+		before = { n, page, vp, T };
 	}
 	return out;
+}
+
+// where each edited sentence stands in the draft: found by its words as a claim's sentence is, here with
+// no mark to start from; one that runs over a page break is marked on both pages
+function findEdits(eds, T, vp, n) {
+	for (const e of eds) {
+		if (e.done) continue;
+		const tail = e.runs.at(-1).slice(-24);
+		if (e.open) {   // begun on the page before: its end is at the top of this page
+			const t = T.text.indexOf(tail);
+			e.open = false; e.done = true;
+			if (t >= 0 && t < 2000) e.bands.push({ page: n, lines: rangeLines(T, vp, 0, t + tail.length) });
+			else e.bands = [];
+			continue;
+		}
+		let head = e.runs[0].slice(0, 30), start = T.text.indexOf(head);
+		if (start < 0) { head = e.runs[0].slice(0, 14); start = T.text.indexOf(head); }
+		if (start < 0) continue;
+		const t = T.text.indexOf(tail, start);
+		if (t >= 0 && t - start < 2000) { e.bands.push({ page: n, lines: rangeLines(T, vp, start, t + tail.length) }); e.done = true; continue; }
+		let pend = T.text.length;
+		while (pend > start && /[0-9]/.test(T.text[pend - 1])) pend--;   // the page number at its foot
+		e.bands.push({ page: n, lines: rangeLines(T, vp, start, pend) });
+		e.open = true;
+	}
 }
 
 // the page's text as lowercase letters and digits, each knowing which character of which text item
@@ -1180,8 +1216,9 @@ function pageStream(tc) {
 
 // a claim's sentence as the PDF prints its words: facts filled in; math, citations and references
 // cut out (the PDF prints them differently), leaving the runs of plain words to look for
-function proseRuns(u) {
-	const s = u.sentence.replace(/\\fact\{([^}]*)\}/g, (_, n) => S.study.data.facts[n]?.value ?? "")
+function proseRuns(u) { return runsOf(u.sentence); }
+function runsOf(sentence) {
+	const s = sentence.replace(/\\fact\{([^}]*)\}/g, (_, n) => S.study.data.facts[n]?.value ?? "")
 		.replace(/\$[^$]*\$/g, "|").replace(/\\(?:claim\*?|cite[a-z]*\*?|ref|eqref|autoref|cref|Cref)(?:\[[^\]]*\])*\{[^}]*\}/g, "|")
 		.replace(/\\[A-Za-z]+/g, " ").replace(/\\./g, " ");
 	return s.split("|").map((x) => x.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "")).filter((x) => x.length >= 8);
@@ -1252,11 +1289,67 @@ function rangeLines(T, vp, start, end) {
 	});
 }
 
+// ---- edits by other people on Overleaf (report/edits-<paper>.json) ---------------------------
+// one quiet underline per sentence, in one hue per person, named on hover and in the Edits tab
+
+const EDIT_HUES = ["#0072b2", "#d55e00", "#aa4499", "#009e73", "#56b4e9", "#8c6d1f"];   // colour-blind safe; none is the claims' yellow, green or red
+function editors() {   // the people, each with a hue: the file's order, then anyone only the edits name
+	const E = S.study.edits, names = [...(E.authors || []).filter((a) => !a.own).map((a) => a.name), ...E.edits.map((e) => e.by)];
+	return [...new Set(names)].map((name, i) => ({ name, hue: EDIT_HUES[i % EDIT_HUES.length] }));
+}
+function drawEditMarks() {
+	const E = S.study.edits;
+	if (!E || R.edHide) return;
+	const hue = Object.fromEntries(editors().map((p) => [p.name, p.hue]));
+	E.edits.forEach((e, i) => {
+		for (const b of e.bands || []) {
+			const P = R.pages[b.page];
+			if (P) for (const [a, t, c, d] of b.lines)
+				P.div.append(el("div", { class: `edmark${R.edSel === i ? " sel" : ""}`, "data-ed": i, title: `${e.by}, ${e.date}: wrote or changed this sentence on Overleaf`,
+					style: `left:${a * 100}%;top:${t * 100}%;width:${(c - a) * 100}%;height:${(d - t) * 100}%;--ed:${hue[e.by]}`, onclick: () => pickEdit(i, false) }));
+		}
+	});
+}
+function pickEdit(i, scroll) {
+	R.edSel = i;
+	R.tab = "edits";
+	if (!R.panel) togglePanel(true);
+	drawStudyPanel();
+	$$(".edmark").forEach((m) => m.classList.toggle("sel", +m.dataset.ed === i));
+	$("#panel .edcard.sel")?.scrollIntoView({ block: "nearest" });
+	const e = S.study.edits.edits[i], b = e.bands?.[0];
+	if (!scroll) return;
+	if (!b || !R.pages[b.page]) return toast("That sentence is not found in the draft (a table, a formula or the preamble?)", 4000);
+	const P = R.pages[b.page], y = scrollY;
+	scrollTo({ top: Math.max(0, P.div.offsetTop + b.lines[0][1] * P.h - (small() ? 90 : innerHeight / 3)), behavior: "smooth" });
+	backTo(y);
+	setTimeout(() => $$(`.edmark[data-ed="${i}"]`).forEach((h) => { h.classList.remove("flash"); void h.offsetWidth; h.classList.add("flash"); }), 350);
+}
+function editsPanel() {
+	const E = S.study.edits, people = editors();
+	if (!E.edits.length) return el("p", { class: "empty" }, "No sentence was written or changed by anyone else on Overleaf.");
+	const shown = el("input", { type: "checkbox", id: "edshow", "aria-label": "Show the marks in the draft", checked: !R.edHide,
+		onchange: (ev) => { R.edHide = !ev.target.checked; drawLinks(); } });
+	const card = (e, i) => el("div", { class: `edcard${R.edSel === i ? " sel" : ""}`, onclick: () => pickEdit(i, true), title: "Find it in the draft" },
+		el("div", { class: "muted edwhen" }, `${e.date} · ${e.file ? `${e.file}:${e.line}` : "text since changed"}`), el("div", { class: "edtext" }, e.sentence));
+	return [el("label", { class: "edswitch" }, shown, " Show the marks in the draft"),
+		...people.map((p) => {
+			const mine = E.edits.map((e, i) => [e, i]).filter(([e]) => e.by === p.name), live = mine.filter(([e]) => e.intact), gone = mine.filter(([e]) => !e.intact);
+			if (!mine.length) return null;
+			return el("section", { class: "edgroup", style: `--ed:${p.hue}` },
+				el("h3", {}, el("span", { class: "edbar" }), p.name, el("span", { class: "muted" }, ` · ${live.length} sentence${live.length === 1 ? "" : "s"} in the draft`)),
+				...live.map(([e, i]) => card(e, i)),
+				gone.length ? el("details", {}, el("summary", {}, `${gone.length} since changed`),
+					...gone.map(([e]) => el("div", { class: "edcard gone" }, el("div", { class: "muted edwhen" }, e.date), el("div", { class: "edtext" }, e.sentence)))) : null);
+		})];
+}
+
 const useOf = (ref) => S.study.data.claims.findIndex((u) => u.refs.includes(ref));
 const linkOn = (L) => R.sel && L.kind === R.sel.kind && (L.kind === "fact" ? L.ref === R.sel.ref : S.study.data.claims[R.sel.use]?.refs.includes(L.ref));
 
 function drawLinks() {
-	$$(".srclink, .srchl").forEach((h) => h.remove());
+	$$(".srclink, .srchl, .edmark").forEach((h) => h.remove());
+	drawEditMarks();
 	for (const L of R.links) {
 		const P = R.pages[L.page];
 		if (!P) continue;
@@ -1489,6 +1582,7 @@ function drawStudyPanel() {
 		? [el("input", { type: "search", class: "pfind", placeholder: "Filter by name or value", "aria-label": "Filter facts", value: R.fq || "", oninput: (e) => filterFacts(e.target.value) }),
 			...factOrder().map((name) => { const c = factCard(name); c.hidden = !factMatch(name, R.fq); return c; })]
 		: el("p", { class: "empty" }, "No facts yet: a number from the study is \\fact{name}, computed in step3_outputs/facts.py.");
+	else if (R.tab === "edits" && S.study.edits) body = editsPanel();
 	else if (R.tab === "claims") body = d.claims.length ? d.claims.map(claimUseCard) : el("p", { class: "empty" }, "No claims yet: a sentence that rests on a passage of a paper carries \\claim{Key/id}.");
 	else {
 		const item = (p) => el("li", { class: p.ref ? "go" : "", onclick: p.ref ? () => pick("claim", p.ref, true) : null }, p.text);
@@ -1513,7 +1607,8 @@ function drawStudyPanel() {
 	}
 	const grip = el("div", { class: "grip", onclick: () => $("#panel").classList.toggle("tall") });
 	$("#panel").replaceChildren(grip, el("div", { class: "ptabs" }, tab("facts", `Facts · ${Object.keys(d.facts).length}`), tab("claims", `Claims · ${d.claims.length}`),
-		tab("checks", checks.problems.length ? `Checks · ${checks.problems.length} ✗` : "Checks ✓"), el("span", { class: "grow" }),
+		tab("checks", checks.problems.length ? `Checks · ${checks.problems.length} ✗` : "Checks ✓"),
+		S.study.edits ? tab("edits", `Edits · ${S.study.edits.edits.length}`) : null, el("span", { class: "grow" }),
 		small() ? btn("close", "Close", () => togglePanel(false)) : null), el("div", { class: "pbody" }, body));
 }
 
