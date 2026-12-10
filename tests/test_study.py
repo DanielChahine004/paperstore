@@ -199,9 +199,17 @@ def test_a_sentence_edited_on_overleaf_is_marked_and_listed(page, gh):
     mark = page.locator(".edmark")
     mark.first.wait_for(state="attached", timeout=30000)
     page.locator(".srchl.bad").first.wait_for(timeout=30000)   # the claim B sentence: the edited one
-    assert mark.count() == 1, "one sentence marked, one line"
-    m, b = mark.bounding_box(), page.locator(".srchl.bad").bounding_box()
-    assert abs(m["y"] + m["height"] - (b["y"] + b["height"])) < 6 and m["x"] >= b["x"] - 2 and m["width"] > 150, "under the Design B sentence, not Design A"
+    assert mark.count() == 1, "one sentence marked: one bar"
+    m, b, a = mark.bounding_box(), page.locator(".srchl.bad").bounding_box(), page.locator(".srchl.verified").bounding_box()
+    assert m["width"] <= 4.5 and m["x"] + m["width"] <= min(a["x"], b["x"]), "a thin bar left of the text, never over words"
+    assert abs(m["y"] - b["y"]) < 4 and abs(m["y"] + m["height"] - (b["y"] + b["height"])) < 4, "beside the Design B line, not Design A"
+    assert page.locator(".edext").count() == 0, "nothing tinted until asked"
+    mark.click()
+    page.locator(".edext").first.wait_for(timeout=5000)
+    e = page.locator(".edext").first.bounding_box()
+    assert abs(e["x"] - b["x"]) < 3 and e["width"] > 150, "a tap tints the sentence's own extent"
+    page.mouse.click(900, 600)
+    page.wait_for_function("() => document.querySelectorAll('.edext').length === 0", timeout=5000)
     assert "Robin Vale" in mark.get_attribute("title") and "2026-11-17" in mark.get_attribute("title")
     page.locator("#panel .ptab", has_text="Edits").click()
     group = page.locator("#panel .edgroup")
@@ -228,6 +236,10 @@ def test_the_edit_mark_survives_a_redraw_and_fits_a_phone(gh):
         pg.locator(".srclink.k-fact").click()   # draws the links again
         assert pg.locator(".edmark").count() == 1
         assert pg.evaluate("document.documentElement.scrollWidth") <= 375
+        m, page_box = pg.locator(".edmark").bounding_box(), pg.locator(".page").first.bounding_box()
+        assert m["x"] >= page_box["x"] and m["x"] + m["width"] <= pg.locator(".srchl.verified").bounding_box()["x"], "inside the page margin at 375 px"
+        pg.mouse.click(m["x"] + m["width"] / 2 + 5, m["y"] + m["height"] / 2)   # beside the 3 px bar: the wider hit area
+        pg.locator(".edext").first.wait_for(timeout=5000)
         browser.close()
 
 
@@ -293,3 +305,77 @@ def test_a_sentence_that_only_begins_like_one_in_the_draft_is_not_marked(page, g
     page.wait_for_timeout(1000)
     assert page.locator(".edmark").count() == 0, "the draft has no such sentence, only one with the same first words"
     assert not page.errors
+
+
+def _contrast(png):
+    """WCAG contrast between the text and the background inside a screenshot of a few words:
+    the background is the commonest pixel, the text the pixel farthest from it in luminance."""
+    pix = fitz.Pixmap(png)
+    s, n = pix.samples, pix.n
+    lum = lambda c: sum(w * (((v / 255) / 12.92) if v / 255 <= 0.03928 else (((v / 255) + 0.055) / 1.055) ** 2.4) for w, v in zip((0.2126, 0.7152, 0.0722), c))
+    from collections import Counter
+    px = [tuple(s[i:i + 3]) for i in range(0, len(s), n)]
+    bg = Counter(px).most_common(1)[0][0]
+    lb = lum(bg)
+    far = max(px, key=lambda c: abs(lum(c) - lb))
+    hi, lo = max(lb, lum(far)), min(lb, lum(far))
+    return (hi + 0.05) / (lo + 0.05)
+
+
+MARKS = {   # every state a mark can show, the worst case last: a fact inside a verified, a disputed, an unchecked claim
+    "claim unchecked": ["srchl"], "claim verified": ["srchl verified"], "claim disputed": ["srchl bad"],
+    "fact": ["srclink k-fact"], "fact in unchecked claim": ["srchl", "srclink k-fact"],
+    "fact in verified claim": ["srchl verified", "srclink k-fact"], "fact in disputed claim": ["srchl bad", "srclink k-fact"],
+    "fact selected": ["srclink k-fact sel"], "claim selected": ["srchl sel"],
+}
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_every_mark_leaves_the_words_readable(gh, theme):
+    """Text against the fill under a mark, measured on the rendered page, at least 4.5:1 for each state in both themes."""
+    low = {}
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900}, color_scheme=theme)
+        ctx.add_init_script(f"localStorage.setItem('ps.token', 'fake'); localStorage.setItem('ps.theme', '{theme}')")
+        pg = ctx.new_page()
+        pg.goto(f"{gh.url}?study={STUDY}#/")
+        pg.locator(".srclink.k-fact").wait_for(timeout=30000)
+        pg.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+        pg.add_style_tag(content=".srclink, .srchl, .edmark { display: none !important } .probe { display: block !important }")
+        pg.wait_for_timeout(500)
+        box = pg.locator(".page").first.bounding_box()
+        for name, classes in MARKS.items():
+            pg.evaluate("""([classes]) => { document.querySelectorAll('.probe').forEach(x => x.remove());
+                for (const c of classes) { const d = document.createElement('div'); d.className = c + ' probe';
+                    d.style.cssText = 'left:6%;top:15%;width:50%;height:11%'; document.querySelector('.page').append(d); } }""", [classes])
+            png = pg.screenshot(clip={"x": box["x"] + box["width"] * 0.06, "y": box["y"] + box["height"] * 0.15, "width": box["width"] * 0.5, "height": box["height"] * 0.11})
+            r = _contrast(png)
+            if r < 4.5:
+                low[name] = round(r, 2)
+        browser.close()
+    assert not low, f"{theme} theme: below 4.5:1: {low}"
+
+
+def test_sentences_that_follow_each_other_by_one_person_make_one_bar(page, gh):
+    doc = fitz.open()
+    doc.new_page(width=400, height=300)
+    pg = doc[0]
+    for y, t in ((60, "Design A reaches 29.2 kcps/MBq in the first set."), (73, "Design B reaches 99 kcps/MBq in the second set."), (160, "The third sentence stands alone down here.")):
+        pg.insert_text((40, y), t, fontsize=11)
+    doc.save(gh.repos[STUDY]["drafts"] / "paper" / "draft.pdf")
+    other = {"by": "Sam Ortiz", "date": "2026-11-20", "commit": "aaaaaaa", "file": "paper/main.tex", "line": 40, "intact": True}
+    sent = ["Design A reaches 29.2 kcps/MBq in the first set.", "Design B reaches 99 kcps/MBq in the second set.", "The third sentence stands alone down here."]
+    edits = {"paper": "paper", "remote": "overleaf", "head": "abc", "own": [], "authors": [
+        {"name": "Robin Vale", "own": False, "commits": 2, "last": "2026-11-17"}, {"name": "Sam Ortiz", "own": False, "commits": 1, "last": "2026-11-20"}],
+        "edits": [{**other, "by": "Robin Vale", "sentence": sent[0], "tex": sent[0]}, {**other, "by": "Robin Vale", "sentence": sent[1], "tex": sent[1]},
+                  {**other, "sentence": sent[2], "tex": sent[2]}]}
+    (gh.repos[STUDY]["main"] / "report" / "edits-paper.json").write_text(json.dumps(edits))
+    page.goto(f"{gh.url}?study={STUDY}#/")
+    page.locator(".edmark").first.wait_for(state="attached", timeout=30000)
+    page.wait_for_timeout(1000)
+    bars = page.locator(".edmark")
+    assert bars.count() == 2, "Robin's two neighbouring sentences are one bar, Sam's sentence another"
+    assert sorted(bars.evaluate_all("e => e.map(m => m.dataset.eds)")) == ["0,1", "2"]
+    a, b = bars.nth(0).bounding_box(), bars.nth(1).bounding_box()
+    assert a["height"] > 20 and a["y"] < b["y"]

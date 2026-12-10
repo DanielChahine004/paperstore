@@ -1156,8 +1156,8 @@ async function scanLinks() {   // every link in the draft: a fact, a claim, a pl
 			if (c) out.at(-1).pdf = a.rect;
 		}
 		const claims = out.filter((L) => L.page === n && L.kind === "claim");
-		const T = claims.length || eds.some((e) => !e.done) ? pageStream(await page.getTextContent()) : null;
-		if (T) findEdits(eds, T, vp, n);
+		const T = claims.length || eds.length ? pageStream(await page.getTextContent()) : null;
+		if (T && eds.length) { findEdits(eds, T, vp, n); (st.edgeLeft ??= {})[n] = textLeft(T, vp); }
 		if (claims.length) {   // each claim's sentence, highlighted in the text as the paper store highlights a quote
 			const text = T;
 			for (const L of claims) {
@@ -1206,6 +1206,10 @@ function matchEdit(text, runs, pend) {   // { start, end }: the whole sentence o
 		}
 	}
 	return null;
+}
+function textLeft(T, vp) {   // where the page's text block starts, as a fraction of the page width: the 5th percentile of the left ends of its text
+	const xs = T.items.filter((it) => (it.str || "").trim()).map((it) => vp.convertToViewportPoint(it.transform[4], it.transform[5])[0] / vp.width).sort((a, b) => a - b);
+	return xs.length ? xs[Math.floor(xs.length * 0.05)] : 0.1;
 }
 function findEdits(eds, T, vp, n) {
 	let pend = T.text.length;
@@ -1328,25 +1332,74 @@ function editors() {   // the people, each with a hue: the file's order, then an
 	const E = S.study.edits, names = [...(E.authors || []).filter((a) => !a.own).map((a) => a.name), ...E.edits.map((e) => e.by)];
 	return [...new Set(names)].map((name, i) => ({ name, hue: EDIT_HUES[i % EDIT_HUES.length] }));
 }
+// A bar in the margin beside the lines of each run of sentences by one person; sentences that follow each other
+// by the same person make one bar. Never over the words. A tap or hover on the bar (or on the sentence's card)
+// tints that one sentence for a few seconds.
+const EDIT_SLOTS = 3;   // bars of different people stand side by side in the margin, so none lies on another
+function editBars() {   // per page: [{ by, hue, slot, t, d, parts: [{ i, t, d }] }]
+	const E = S.study.edits, ppl = editors(), out = {};
+	E.edits.forEach((e, i) => {
+		for (const b of e.bands || []) {
+			if (!b.lines.length) continue;
+			const t = Math.min(...b.lines.map((l) => l[1])), d = Math.max(...b.lines.map((l) => l[3])), lh = (d - t) / b.lines.length;
+			(out[b.page] ??= []).push({ i, by: e.by, t, d, lh });
+		}
+	});
+	const bars = {};
+	for (const [pg, list] of Object.entries(out)) {
+		for (const person of ppl.keys()) {
+			const mine = list.filter((x) => x.by === ppl[person].name).sort((x, y) => x.t - y.t);
+			let cur = null;
+			for (const x of mine) {
+				if (cur && x.t < cur.d + 0.3 * x.lh) { cur.d = Math.max(cur.d, x.d); cur.parts.push(x); }   // follows on, or shares a line
+				else (bars[pg] ??= []).push(cur = { by: x.by, hue: ppl[person].hue, slot: person % EDIT_SLOTS, t: x.t, d: x.d, parts: [x] });
+			}
+		}
+	}
+	return bars;
+}
 function drawEditMarks() {
 	const E = S.study.edits;
 	if (!E || R.edHide) return;
-	const hue = Object.fromEntries(editors().map((p) => [p.name, p.hue]));
-	E.edits.forEach((e, i) => {
-		for (const b of e.bands || []) {
-			const P = R.pages[b.page];
-			if (P) for (const [a, t, c, d] of b.lines)
-				P.div.append(el("div", { class: `edmark${R.edSel === i ? " sel" : ""}`, "data-ed": i, title: `${e.by}, ${e.date}: wrote or changed this sentence on Overleaf`,
-					style: `left:${a * 100}%;top:${t * 100}%;width:${(c - a) * 100}%;height:${(d - t) * 100}%;--ed:${hue[e.by]}`, onclick: () => pickEdit(i, false) }));
+	for (const [pg, bars] of Object.entries(editBars())) {
+		const P = R.pages[pg];
+		if (!P) continue;
+		const left = S.study.edgeLeft?.[pg] ?? 0.1;
+		for (const m of bars) {
+			const first = E.edits[m.parts[0].i];
+			P.div.append(el("div", { class: `edmark${m.parts.some((x) => x.i === R.edSel) ? " sel" : ""}`, "data-eds": m.parts.map((x) => x.i).join(","),
+				title: `${m.by}, ${first.date}: wrote or changed this on Overleaf`,
+				style: `left:max(1px, calc(${left * 100}% - ${9 + 5 * m.slot}px));top:${m.t * 100}%;height:${(m.d - m.t) * 100}%;--ed:${m.hue}`,
+				onclick: (ev) => { ev.stopPropagation(); const y = (ev.clientY - P.div.getBoundingClientRect().top) / P.h, part = m.parts.find((x) => y >= x.t && y <= x.d) || m.parts[0]; pickEdit(part.i, false); },
+				onmouseenter: (ev) => { const y = (ev.clientY - P.div.getBoundingClientRect().top) / P.h; showExtent((m.parts.find((x) => y >= x.t && y <= x.d) || m.parts[0]).i, true); },
+				onmouseleave: () => clearExtent() }));
 		}
-	});
+	}
+	if (R.edShown != null) showExtent(R.edShown, false);
+}
+// the exact sentence, lightly tinted in its person's hue; it fades by itself and clears on the next tap
+function clearExtent() { R.edShown = null; $$(".edext").forEach((x) => x.remove()); }
+function showExtent(i, hover) {
+	$$(".edext").forEach((x) => x.remove());
+	const e = S.study.edits.edits[i], hue = editors().find((p) => p.name === e.by)?.hue;
+	R.edShown = i;
+	for (const b of e.bands || []) {
+		const P = R.pages[b.page];
+		if (P) for (const [a, t, c, d] of b.lines)
+			P.div.append(el("div", { class: "edext", style: `left:${a * 100}%;top:${t * 100}%;width:${(c - a) * 100}%;height:${(d - t) * 100}%;--ed:${hue}` }));
+	}
+	clearTimeout(showExtent.t);
+	if (hover) return;
+	showExtent.t = setTimeout(clearExtent, 5000);
+	setTimeout(() => addEventListener("pointerdown", clearExtent, { once: true, capture: true }), 300);
 }
 function pickEdit(i, scroll) {
 	R.edSel = i;
 	R.tab = "edits";
 	if (!R.panel) togglePanel(true);
 	drawStudyPanel();
-	$$(".edmark").forEach((m) => m.classList.toggle("sel", +m.dataset.ed === i));
+	$$(".edmark").forEach((m) => m.classList.toggle("sel", m.dataset.eds.split(",").includes(String(i))));
+	showExtent(i, false);
 	$("#panel .edcard.sel")?.scrollIntoView({ block: "nearest" });
 	const e = S.study.edits.edits[i], b = e.bands?.[0];
 	if (!scroll) return;
@@ -1354,7 +1407,6 @@ function pickEdit(i, scroll) {
 	const P = R.pages[b.page], y = scrollY;
 	scrollTo({ top: Math.max(0, P.div.offsetTop + b.lines[0][1] * P.h - (small() ? 90 : innerHeight / 3)), behavior: "smooth" });
 	backTo(y);
-	setTimeout(() => $$(`.edmark[data-ed="${i}"]`).forEach((h) => { h.classList.remove("flash"); void h.offsetWidth; h.classList.add("flash"); }), 350);
 }
 function editsPanel() {
 	const E = S.study.edits, people = editors();
@@ -1379,8 +1431,9 @@ const useOf = (ref) => S.study.data.claims.findIndex((u) => u.refs.includes(ref)
 const linkOn = (L) => R.sel && L.kind === R.sel.kind && (L.kind === "fact" ? L.ref === R.sel.ref : S.study.data.claims[R.sel.use]?.refs.includes(L.ref));
 
 function drawLinks() {
-	$$(".srclink, .srchl, .edmark").forEach((h) => h.remove());
+	$$(".srclink, .srchl, .edmark, .edext").forEach((h) => h.remove());
 	drawEditMarks();
+	const drawn = new Set();   // a sentence that several \claim marks name is filled once, not once per mark
 	for (const L of R.links) {
 		const P = R.pages[L.page];
 		if (!P) continue;
@@ -1388,7 +1441,9 @@ function drawLinks() {
 		// a claim's one mark stands for every annotation it names: red if any fails, green when all are verified
 		const u = L.kind === "claim" ? S.study.data.claims[L.use ?? useOf(L.ref)] : null, sts = u ? u.refs.map((r) => claimState(r, u)) : L.kind === "claim" ? [claimState(L.ref)] : [];
 		const look = sts.some((x) => x.problem) ? " bad" : sts.length && sts.every((x) => x.n?.status === "verified") ? " verified" : "";
-		for (const [div, lines] of [[P.div, L.lines], [R.pages[L.prevLines?.page]?.div, L.prevLines?.lines]])   // the sentence itself, on one page or two
+		const once = L.kind === "claim" && L.lines?.length ? `${L.page}:${L.lines.map((r) => r.map((v) => v.toFixed(3)).join(",")).join(";")}` : null, skip = once !== null && drawn.has(once);   // the same lines, however many marks name them
+		if (once !== null) drawn.add(once);
+		for (const [div, lines] of skip ? [] : [[P.div, L.lines], [R.pages[L.prevLines?.page]?.div, L.prevLines?.lines]])   // the sentence itself, on one page or two
 			for (const [a, b, c, d] of (div && lines) || [])
 				div.append(el("div", { class: `srchl${look}${linkOn(L) ? " sel" : ""}`, "data-kind": "claim", "data-ref": L.ref, title: `${L.ref}: the passage it rests on`,
 					style: `left:${a * 100}%;top:${b * 100}%;width:${(c - a) * 100}%;height:${(d - b) * 100}%`, onclick: () => pick("claim", L.ref, false) }));

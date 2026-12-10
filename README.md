@@ -81,9 +81,11 @@ browser, so the site holds no papers, and it works on a phone.
   CI); add the study's repository to the GitHub App so the viewer may read it.
   If the repository also has `report/edits-<paper>.json` (written by study-kit
   at each Overleaf pull), the sentences other people wrote on Overleaf are
-  underlined in the draft, one hue per person (name on hover or tap), and an
-  Edits tab lists them by person, with the wording since changed folded below
-  and a switch to hide the underlines.
+  marked by a thin bar in the page margin, one hue per person (tap the bar to
+  tint the exact sentence; name on hover), and an Edits tab lists them by
+  person, with the wording since changed folded below and a switch to hide
+  the bars. Claim and fact marks are low-strength tints that keep the words
+  at 4.5:1 contrast or better, in both themes.
 
 ## Your own store
 

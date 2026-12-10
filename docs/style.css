@@ -5,6 +5,7 @@
 	--hl: rgba(255, 200, 40, .38); --ok: #1d8a52; --ok-soft: rgba(30, 160, 90, .28); --bad: #c53b32; --bad-soft: rgba(220, 60, 50, .28);
 	--area: rgba(53, 84, 209, .14); --radius: 10px; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.06);
 	--bar: 52px; --panel: 380px;
+	--mk-claim: rgba(255, 200, 40, .18); --mk-ok: rgba(30, 160, 90, .14); --mk-bad: rgba(220, 60, 50, .14); --mk-fact: rgba(0, 150, 150, .12); --mk-fact-sel: rgba(0, 150, 150, .34);   /* marks on the draft: a whisper over the words */
 	--page-bg: #ffffff; --page-filter: none; --thumb-filter: none; --hl-blend: multiply; --quote-bar: #e6b400;
 	color-scheme: light;
 }
@@ -14,15 +15,17 @@
 	--line: #34342f; --accent: #8aa2ff; --accent-ink: #10131f; --accent-soft: #252c48; --shadow: 0 1px 2px rgba(0,0,0,.4);
 	--hl: rgba(255, 200, 40, .30); --ok-soft: rgba(60, 200, 120, .30); --bad-soft: rgba(240, 90, 80, .32); --area: rgba(138, 162, 255, .16);
 	--page-bg: #1b1b1a; --page-filter: invert(.89) hue-rotate(180deg) brightness(1.02) contrast(.92); --thumb-filter: invert(.89) hue-rotate(180deg) brightness(1.02) contrast(.92);
+	--mk-claim: rgba(190, 140, 0, .14); --mk-ok: rgba(30, 150, 80, .14); --mk-bad: rgba(200, 50, 45, .15); --mk-fact: rgba(0, 130, 140, .14); --mk-fact-sel: rgba(0, 130, 140, .34);
 	--hl-blend: normal; --quote-bar: #c9a227; color-scheme: dark; }
 }
 :root[data-theme="dark"] { --bg: #161615; --surface: #1f1f1d; --sunk: #2a2a27; --ink: #ecebe6; --muted: #a3a29b; --faint: #6d6c66;
 	--line: #34342f; --accent: #8aa2ff; --accent-ink: #10131f; --accent-soft: #252c48; --shadow: 0 1px 2px rgba(0,0,0,.4);
 	--hl: rgba(255, 200, 40, .30); --ok-soft: rgba(60, 200, 120, .30); --bad-soft: rgba(240, 90, 80, .32); --area: rgba(138, 162, 255, .16);
 	--page-bg: #1b1b1a; --page-filter: invert(.89) hue-rotate(180deg) brightness(1.02) contrast(.92); --thumb-filter: invert(.89) hue-rotate(180deg) brightness(1.02) contrast(.92);
+	--mk-claim: rgba(190, 140, 0, .14); --mk-ok: rgba(30, 150, 80, .14); --mk-bad: rgba(200, 50, 45, .15); --mk-fact: rgba(0, 130, 140, .14); --mk-fact-sel: rgba(0, 130, 140, .34);
 	--hl-blend: normal; --quote-bar: #c9a227; color-scheme: dark; }
 /* dark interface, pages in their own colours (figures, photos) */
-:root[data-pages="original"] { --page-bg: #ffffff; --page-filter: none; --thumb-filter: brightness(.8); --hl-blend: multiply; }
+:root[data-pages="original"] { --page-bg: #ffffff; --page-filter: none; --thumb-filter: brightness(.8); --hl-blend: multiply; --mk-claim: rgba(255, 200, 40, .18); --mk-ok: rgba(30, 160, 90, .14); --mk-bad: rgba(220, 60, 50, .14); --mk-fact: rgba(0, 150, 150, .12); --mk-fact-sel: rgba(0, 150, 150, .34); }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
@@ -139,14 +142,14 @@ body.paneled #pages { margin-right: var(--panel); }
 .srclink, .srchl { position: absolute; border-radius: 2px; cursor: pointer; mix-blend-mode: var(--hl-blend); }
 /* highlighted as the text is in the paper store: a fact's number, a claim's sentence (and its small mark) */
 .srclink { z-index: 4; }
-.srclink.k-fact { background: rgba(0, 150, 150, .20); }
-.srclink.k-claim { background: var(--hl); }
+.srclink.k-fact { background: var(--mk-fact); }
+.srclink.k-claim { background: var(--mk-claim); }
 .srclink.k-claim.anchor, .srclink.k-claim.anchor.sel { background: none; box-shadow: none; }
-.srchl { z-index: 3; background: var(--hl); }
-.srclink.k-claim.verified, .srchl.verified { background: var(--ok-soft); }
-.srclink.bad, .srchl.bad { background: var(--bad-soft); }
-.srclink:hover, .srchl:hover { filter: saturate(1.8) brightness(.92); }
-.srclink.k-fact.sel { background: rgba(0, 150, 150, .45); }
+.srchl { z-index: 3; background: var(--mk-claim); }
+.srclink.k-claim.verified, .srchl.verified { background: var(--mk-ok); }
+.srclink.bad, .srchl.bad { background: var(--mk-bad); }
+.srclink:hover, .srchl:hover { filter: saturate(1.4); }
+.srclink.k-fact.sel { background: var(--mk-fact-sel); }
 .srclink.sel, .srchl.sel { box-shadow: inset 0 -2px 0 var(--accent); }   /* underlined, not boxed */
 .srclink.flash, .srchl.flash { animation: srcflash .7s ease-in-out 3; }
 @keyframes srcflash { 50% { opacity: .25; } }
@@ -295,9 +298,12 @@ button.toc:hover { background: var(--sunk); }
 @media (max-width: 760px) { #bar .tab { padding: 6px 7px; } #bar .brand { margin-right: 4px; } }
 
 /* sentences other people wrote on Overleaf: a quiet underline in the person's hue, beneath the claims' highlights */
-.edmark { position: absolute; z-index: 2; border-bottom: 2.5px solid var(--ed); cursor: pointer; }
-.edmark.sel { border-bottom-width: 4px; }
-.edmark.flash { animation: srcflash .7s ease-in-out 3; }
+/* a margin bar beside the lines of the sentences someone else wrote (never over words); a tap shows the exact sentence */
+.edmark { position: absolute; z-index: 5; width: 3px; border-radius: 2px; background: var(--ed); cursor: pointer; }
+.edmark::before { content: ""; position: absolute; inset: 0 -7px; }   /* a wider invisible hit area */
+.edmark.sel { width: 4px; }
+.edext { position: absolute; z-index: 1; border-radius: 2px; background: color-mix(in srgb, var(--ed) 16%, transparent); pointer-events: none; animation: edfade 5s ease-out forwards; }
+@keyframes edfade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 .edswitch { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin: 0 0 10px; cursor: pointer; }
 .edswitch input { width: auto; margin: 0; }
 .edgroup { margin-bottom: 14px; }
