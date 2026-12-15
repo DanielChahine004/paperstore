@@ -1,7 +1,7 @@
 """The viewer's study mode (?study=owner/repo) against tests/fake_github.py: a study repository
 with report/sources-paper.json on main and the draft PDF on its drafts branch.
 
-    uv run --with pytest --with playwright pytest tests/test_study.py
+    uv run pytest tests/test_study.py
 """
 import json
 import shutil

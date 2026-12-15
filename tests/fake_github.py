@@ -6,7 +6,7 @@ folder laid out as a paper store. Like GitHub it sends an ETag and lets browsers
 contents for 60 s, but it sends no `Vary: Accept`, so a browser cache that ignores the
 Accept header (as a phone's did) is the default here. That is the case that broke saves.
 
-    uv run --with pytest python tests/fake_github.py [store-folder]   # then open the printed URL
+    uv run python tests/fake_github.py [store-folder]   # then open the printed URL
 """
 import base64
 import hashlib
@@ -37,6 +37,7 @@ class FakeGitHub:
         self.conflicts = 0  # this many PUTs answer 409, as if someone else saved first
         self.signed_out = False   # every API call answers 401
         self.repos = {}     # other readable repositories: {"owner/name": {branch: folder}}
+        self.others = []    # files someone else changed, one per commit of theirs (their_edit)
         self.reads = []     # (repo, ref, path) read from those
         self.lock = threading.Lock()
         fake = self
@@ -75,6 +76,11 @@ class FakeGitHub:
                     return self.send(401, {"message": "Requires authentication"})
                 if p == "/user":
                     return self.send(200, {"login": "tester"})
+                if p == f"/repos/{REPO}/commits/main":   # how an open page asks whether the branch has moved
+                    return self.send(200, f"{len(fake.others):040x}".encode(), "text/plain")
+                m = re.fullmatch(rf"/repos/{REPO}/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)", p)
+                if m:
+                    return self.send(200, {"files": [{"filename": f} for f in fake.others[int(m[1], 16):int(m[2], 16)]]})
                 m = re.fullmatch(r"/repos/([^/]+/[^/]+)(?:/contents/(.*))?", p)
                 repo = m and m.group(1)
                 if repo == REPO and m.group(2) is None:
@@ -143,6 +149,15 @@ class FakeGitHub:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/"
+
+    def their_edit(self, rel, change):
+        """Someone else's commit: change(data) edits the JSON file `rel` in place."""
+        f = self.store / rel
+        with self.lock:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            change(data)
+            f.write_text(json.dumps(data), encoding="utf-8")
+            self.others.append(rel)
 
     def start(self):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

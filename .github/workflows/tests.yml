@@ -1,0 +1,18 @@
+# The CLI's tests and the viewer's, the latter in headless Chromium against tests/fake_github.py.
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest tests

@@ -295,7 +295,7 @@ async function codeSignin(box) {
 	out.replaceChildren(
 		el("p", {}, "On any device signed in to GitHub, open ", el("a", { href: d.verification_uri, target: "_blank", rel: "noopener" }, d.verification_uri.replace(/^https:\/\//, "")), " and enter"),
 		el("div", { class: "usercode", style: "font:600 28px ui-monospace,monospace;letter-spacing:3px" }, d.user_code),
-		el("p", { class: "muted", style: "font-size:13px" }, "Check it says paperstore-daniel before approving. Waiting…"));
+		el("p", { class: "muted", style: "font-size:13px" }, CFG.app ? `Check it says ${CFG.app} before approving. Waiting…` : "Waiting for your approval…"));
 	let wait = (d.interval || 5) * 1000;
 	const until = Date.now() + (d.expires_in || 900) * 1000;
 	while (Date.now() < until && out.isConnected) {
@@ -320,7 +320,7 @@ function libraryView() {
 	setPanel(false);
 	const years = [...new Set(S.papers.map((p) => p.year).filter(Boolean))].sort();
 	const venues = [...new Set(S.papers.map((p) => p.venue).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-	const q = el("input", { type: "search", placeholder: "Search titles, authors, keys and venues", value: F.q, autocomplete: "off" });
+	const q = el("input", { type: "search", placeholder: small() ? "Search papers" : "Search titles, authors, keys and venues", "aria-label": "Search titles, authors, keys and venues", value: F.q, autocomplete: "off" });
 	const yearSel = (v, label) => el("select", { "aria-label": label }, el("option", { value: "" }, label), ...years.map((y) => el("option", { value: y, selected: String(y) === String(v) }, y)));
 	const from = yearSel(F.from, "From"), to = yearSel(F.to, "To");
 	const venue = el("select", { "aria-label": "Venue", style: "max-width:220px" }, el("option", { value: "" }, "Any venue"), ...venues.map((v) => el("option", { value: v, selected: v === F.venue }, v)));
@@ -384,7 +384,7 @@ async function claimsView() {
 	const all = Object.entries(S.notes).flatMap(([key, ns]) => ns.map((n) => ({ key, n, p: S.byKey[key] || { title: key, authors: [], year: null } })));
 	const tags = [...new Set(all.flatMap(({ n }) => n.tags || []))].sort();
 	const people = [...new Set(all.map(({ n }) => n.creator).filter(Boolean))].sort();
-	const q = el("input", { type: "search", placeholder: "Search quotes, notes, quantities and papers", value: C.q });
+	const q = el("input", { type: "search", placeholder: small() ? "Search claims" : "Search quotes, notes, quantities and papers", "aria-label": "Search quotes, notes, quantities and papers", value: C.q });
 	const sel = (v, label, opts) => el("select", { "aria-label": label }, el("option", { value: "" }, label), ...opts.map((o) => el("option", { value: o, selected: o === v }, o)));
 	const tag = sel(C.tag, "Any tag", tags), status = sel(C.status, "Any status", ["unchecked", "verified", "disputed"]), by = sel(C.by, "Anyone", people);
 	const values = el("button", { class: "chip" + (C.values ? " on" : ""), onclick: () => { C.values = !C.values; values.classList.toggle("on", C.values); draw(); } }, "Numbers only");
@@ -427,6 +427,7 @@ async function claimsView() {
 
 // ---- a claim card -------------------------------------------------------------------------
 
+const STATUS = { unchecked: "Unchecked", verified: "Verified", disputed: "Disputed" };
 function claimCard(key, n, opt = {}) {
 	const st = n.status || "unchecked";
 	const what = n.quote?.exact || (n.kind === "area" ? (n.label || "Box on the page") : "");
@@ -434,6 +435,7 @@ function claimCard(key, n, opt = {}) {
 		onclick: (e) => { if (e.target.closest("button, textarea, input, a")) return; opt.paper ? (location.hash = `#/${key}/${n.id}`) : selectClaim(n.id, true); } },
 		el("div", { class: "head" },
 			el("span", { class: "dot " + st, title: st }),
+			opt.paper ? el("span", { class: "st" }, STATUS[st] || st) : null,   // in the reader the buttons below say it
 			opt.paper ? el("span", { style: "font-weight:600;color:var(--ink)" }, `${byline(opt.paper)} ${opt.paper.year || ""}`) : null,
 			el("span", {}, `p.${n.page}`), el("span", { class: "grow" }), el("span", {}, n.creator || "")),
 		el("blockquote", {}, what),
@@ -444,8 +446,8 @@ function claimCard(key, n, opt = {}) {
 		card.append(el("div", { class: "acts" }, el("span", { class: "grow", style: "flex:1" }),
 			btn("link", "Copy a link to this claim", async () => { try { await navigator.clipboard.writeText(claimLink(key, n.id)); toast("Link copied"); } catch { prompt("Link to this claim", claimLink(key, n.id)); } })));
 	} else if (!opt.paper) {   // in the reader: status, edit, link, delete
-		const seg = el("div", { class: "seg", role: "group", "aria-label": "Status" }, ...["unchecked", "verified", "disputed"].map((s) =>
-			el("button", { class: s === st ? "on" : "", onclick: () => s !== st && edit(key, n.id, { status: s }, `mark ${s}`) }, s === "unchecked" ? "Unchecked" : s === "verified" ? "Verified" : "Disputed")));
+		const seg = el("div", { class: "seg", role: "group", "aria-label": "Status" }, ...Object.keys(STATUS).map((s) =>
+			el("button", { class: s === st ? "on" : "", onclick: () => s !== st && edit(key, n.id, { status: s }, `mark ${s}`) }, STATUS[s])));
 		card.append(el("div", { class: "acts" }, seg,
 			btn("edit", "Edit note and tags", () => editInline(card, key, n)),
 			btn("link", "Copy a link to this claim", async () => { try { await navigator.clipboard.writeText(claimLink(key, n.id)); toast("Link copied"); } catch { prompt("Link to this claim", claimLink(key, n.id)); } }),
@@ -455,12 +457,14 @@ function claimCard(key, n, opt = {}) {
 }
 
 function editInline(card, key, n) {
-	$(".edit", card)?.remove();
+	R.edit?.box.remove();   // one note is edited at a time
 	const note = el("textarea", { rows: 3, placeholder: "Note" }); note.value = n.note || "";
 	const tags = el("input", { value: (n.tags || []).join(" "), placeholder: "Tags, space separated" });
-	card.append(el("div", { class: "edit" }, note, tags, el("div", { class: "row" },
-		el("button", { class: "btn", onclick: () => $(".edit", card).remove() }, "Cancel"),
-		el("button", { class: "btn primary", onclick: () => edit(key, n.id, { note: note.value.trim(), tags: tags.value.split(/\s+/).filter(Boolean) }, "edit note") }, "Save"))));
+	const done = () => { R.edit?.box.remove(); R.edit = null; };
+	R.edit = { id: n.id, box: el("div", { class: "edit" }, note, tags, el("div", { class: "row" },
+		el("button", { class: "btn", onclick: done }, "Cancel"),
+		el("button", { class: "btn primary", onclick: () => { done(); edit(key, n.id, { note: note.value.trim(), tags: tags.value.split(/\s+/).filter(Boolean) }, "edit note"); } }, "Save"))) };
+	card.append(R.edit.box);
 	note.focus();
 }
 // an edit shows at once and is saved behind it: a paper's edits made within a moment of each other go
@@ -497,7 +501,7 @@ async function flush(key) {
 }
 addEventListener("beforeunload", (e) => { if (Object.values(pending).some((q) => q.saving || q.patches.size)) e.preventDefault(); });
 // live.js holds a reload of a new version while the reader is in the middle of something
-window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing;
+window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing || !!R?.edit;
 async function removeNote(key, id) {
 	try { await saveNotes(key, (list) => list.filter((x) => x.id !== id), `${key}: delete claim ${id}`); refreshReader(); }
 	catch (e) { toast(e.message, 5000); }
@@ -833,6 +837,21 @@ function refreshReader(selId) {
 	drawHighlights();
 }
 
+// A panel is redrawn whole, also when someone else's edit arrives: the focus, the caret and the scroll
+// stay where they were. The note being edited is the same element, moved to its new card (R.edit).
+function fillPanel(tabs, body) {
+	const panel = $("#panel"), at = document.activeElement, was = $(".pbody", panel);
+	const held = panel.contains(at) && at.matches("input, textarea") ? { el: at, find: at.classList.contains("pfind"), a: at.selectionStart, b: at.selectionEnd } : null;
+	const y = was && panel.dataset.tab === R.tab ? was.scrollTop : 0;
+	const pbody = el("div", { class: "pbody" }, body);
+	if (R.edit && !R.study) $$(".claim", pbody).find((c) => c.dataset.id === R.edit.id)?.append(R.edit.box);
+	panel.dataset.tab = R.tab;
+	panel.replaceChildren(el("div", { class: "grip", onclick: () => panel.classList.toggle("tall") }), tabs, pbody);
+	pbody.scrollTop = y;
+	const to = held && (held.find ? $(".pfind", pbody) : held.el.isConnected ? held.el : null);
+	if (to) { to.focus({ preventScroll: true }); to.setSelectionRange(held.a, held.b); }
+}
+
 function drawPanel() {
 	if (!R) return;
 	if (R.study) return drawStudyPanel();
@@ -858,9 +877,8 @@ function drawPanel() {
 		body = el("div", {}, notes.length ? notes.map((n) => { const c = claimCard(R.key, n); if (n.id === R.sel) c.classList.add("sel"); return c; })
 			: el("p", { class: "empty" }, "No claims on this paper yet.", S.src.canEdit ? [el("br"), "Select a sentence and press ", el("b", {}, "Claim"), ", or press ", el("b", {}, "Box"), " to mark a figure or table."] : null));
 	}
-	const grip = el("div", { class: "grip", onclick: () => $("#panel").classList.toggle("tall") });
-	$("#panel").replaceChildren(grip, el("div", { class: "ptabs" }, tab("claims", `Claims${notes.length ? " · " + notes.length : ""}`), R.outline ? tab("contents", "Contents") : null, tab("details", "Details"), el("span", { class: "grow" }),
-		small() ? btn("close", "Close", () => togglePanel(false)) : null), el("div", { class: "pbody" }, body));
+	fillPanel(el("div", { class: "ptabs" }, tab("claims", `Claims${notes.length ? " · " + notes.length : ""}`), R.outline ? tab("contents", "Contents") : null, tab("details", "Details"), el("span", { class: "grow" }),
+		small() ? btn("close", "Close", () => togglePanel(false)) : null), body);
 }
 
 // ---- find in the paper --------------------------------------------------------------------
@@ -1062,7 +1080,7 @@ addEventListener("wheel", (e) => {
 // fact and claim is a link, to the `drafts` branch. This shows that PDF with every link
 // opening its source in the panel, and checks each claim against this store as it is now.
 
-const INSTALL = CFG.install || "https://github.com/apps/paperstore-daniel/installations/new";   // where the app is given more repositories
+const INSTALL = CFG.app ? `https://github.com/apps/${CFG.app}/installations/new` : "https://github.com/settings/installations";   // where the app is given more repositories
 
 async function loadStudy() {
 	const st = S.study;
@@ -1691,11 +1709,10 @@ function drawStudyPanel() {
 				el("ul", { class: "loose" }, ...d.unclaimed.map((x) => el("li", {}, ghLine(`${x.file}:${x.line}`), " ", el("b", {}, x.keys.join(", ")), " ",
 					el("span", { class: "go", title: "Find it in the draft", onclick: () => findSentence(x.sentence) }, texText(x.sentence)))))] : null);
 	}
-	const grip = el("div", { class: "grip", onclick: () => $("#panel").classList.toggle("tall") });
-	$("#panel").replaceChildren(grip, el("div", { class: "ptabs" }, tab("facts", `Facts · ${Object.keys(d.facts).length}`), tab("claims", `Claims · ${d.claims.length}`),
+	fillPanel(el("div", { class: "ptabs" }, tab("facts", `Facts · ${Object.keys(d.facts).length}`), tab("claims", `Claims · ${d.claims.length}`),
 		tab("checks", checks.problems.length ? `Checks · ${checks.problems.length} ✗` : "Checks ✓"),
 		S.study.edits ? tab("edits", `Edits · ${S.study.edits.edits.length}`) : null, el("span", { class: "grow" }),
-		small() ? btn("close", "Close", () => togglePanel(false)) : null), el("div", { class: "pbody" }, body));
+		small() ? btn("close", "Close", () => togglePanel(false)) : null), body);
 }
 
 // ---- live: what others change, seen without reloading ---------------------------------------
@@ -1739,7 +1756,14 @@ async function followStore() {
 	if (!changed && !files.includes("references.bib")) return;
 	if (R?.study) { drawStudyPanel(); drawLinks(); }
 	else if (R) refreshReader();
-	else { const y = scrollY; await route(); scrollTo(0, y); }   // the library or the claims page, where it was
+	else {   // the library or the claims page, where it was, the search box as it was
+		const y = scrollY, at = document.activeElement, q = at?.matches?.(".search input") ? [at.selectionStart, at.selectionEnd] : null;
+		await route();
+		const box = $(".search input");
+		if (q && box) { box.focus({ preventScroll: true }); box.setSelectionRange(...q); }
+		else if (box && document.activeElement === box) box.blur();
+		scrollTo(0, y);
+	}
 }
 
 async function followStudy() {

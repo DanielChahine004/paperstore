@@ -1,7 +1,7 @@
 """The viewer in a real (headless) browser against tests/fake_github.py.
 
-    uv run --with pytest --with playwright pytest tests/test_viewer.py
-(once: uv run --with playwright playwright install chromium)
+    uv run pytest tests/test_viewer.py
+(once: uv run playwright install chromium)
 """
 import json
 import shutil

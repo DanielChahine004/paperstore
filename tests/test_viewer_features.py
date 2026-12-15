@@ -1,6 +1,6 @@
 """Every viewer feature in a headless phone-sized browser against tests/fake_github.py.
 
-    uv run --with pytest --with playwright pytest tests/test_viewer_features.py
+    uv run pytest tests/test_viewer_features.py
 """
 import pytest
 
@@ -329,3 +329,63 @@ def test_the_papers_own_links_and_outline(gh):
         assert not pg.errors
     finally:
         browser.close(); p.stop()
+
+
+# ---- someone else's edit arriving while this page is in use ----
+
+NOTES = f"annotations/{KEY}.json"
+
+
+def arrives(page, gh, nid, text):
+    """Someone else sets the note of claim nid; the page is asked to look now rather than in 8 s."""
+    page.wait_for_function("performance.getEntriesByType('resource').some((r) => r.name.endsWith('/commits/main'))")
+    page.wait_for_timeout(300)
+
+    def change(d):
+        next(n for n in d["annotations"] if n["id"] == nid)["note"] = text
+    gh.their_edit(NOTES, change)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_a_note_being_typed_survives_someone_elses_edit(page, gh):
+    nid = unchecked(gh)
+    other = next(i for i in notes(gh) if i != nid)
+    open_claim(page, gh, nid)
+    card = page.locator(f".claim[data-id='{nid}']")
+    card.get_by_role("button", name="Edit note and tags").click()
+    box = card.locator("textarea")
+    box.fill("half a though")
+    arrives(page, gh, other, "their note")
+    page.locator(f".claim[data-id='{other}'] .note", has_text="their note").wait_for(timeout=20000)
+    assert box.input_value() == "half a though"
+    page.keyboard.type("t")                                           # still focused, the caret where it was
+    assert box.input_value() == "half a thought"
+    assert page.evaluate("liveBusy()")                                # and a new version of the viewer waits for it
+    card.locator(".edit button", has_text="Save").click()
+    assert wait_for(page, lambda: notes(gh)[nid].get("note") == "half a thought")
+    assert notes(gh)[other]["note"] == "their note"
+    assert page.locator(".edit").count() == 0
+    assert not page.errors
+
+
+@pytest.mark.parametrize("where", ["library", "claims"])
+def test_the_search_box_keeps_its_focus_when_someone_else_edits(page, gh, where):
+    page.goto(f"{gh.url}#/{where}")
+    page.locator(".card, #main .claim").first.wait_for(timeout=30000)
+    q = page.locator(".search input")
+    q.click()
+    page.keyboard.type("e")
+    page.evaluate("document.querySelector('.search').dataset.old = 1")
+    arrives(page, gh, unchecked(gh), "their note")
+    page.wait_for_function("!document.querySelector('.search').dataset.old", timeout=20000)   # redrawn
+    page.keyboard.type("n")
+    assert q.input_value() == "en"
+    assert not page.errors
+
+
+def test_the_claims_page_names_each_status(page, gh):
+    page.goto(gh.url + "#/claims")
+    page.locator("#main .claim").first.wait_for(timeout=30000)
+    for nid, n in notes(gh).items():
+        assert page.locator(f"#main .claim[data-id='{nid}'] .st").inner_text().lower() == (n.get("status") or "unchecked")
+    assert not page.errors
