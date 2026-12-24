@@ -1,0 +1,322 @@
+"""The study view's Review tab against tests/fake_github.py: a supervisor's Overleaf suggestions and
+comments (report/review-items-paper.json), decided by the author (report/review-decisions-paper.json).
+
+    uv run pytest tests/test_review.py
+"""
+import json
+import shutil
+
+import pymupdf as fitz
+import pytest
+
+pw = pytest.importorskip("playwright.sync_api")
+
+from fake_github import FakeGitHub  # noqa: E402
+from test_study import DEMO, STUDY, sources  # noqa: E402
+
+ITEMS = "report/review-items-paper.json"
+DECISIONS = "report/review-decisions-paper.json"
+LINES = ["Design A reaches 29.2 kcps/MBq in the first set.",
+         "The crystal is read out by a dense array of small sensors.",
+         "Light spreads before it is detected at the far face."]
+OLD = {"action": "decline", "note": "", "at": "2026-12-01T00:00:00.000Z", "by": "someone"}
+DONE = {"action": "approve", "note": "", "at": "2026-12-19T00:00:00.000Z", "by": "tester", "done": "2026-12-20"}
+
+
+def item(i, page, quote, y, kind="suggestion", **extra):
+    """y is deliberately not where the words stand: the boxes come from another build than the draft."""
+    base = {"id": i, "kind": kind, "by": "Robin Vale", "date": "2026-12-15", "section": "Introduction", "title": i,
+            "file": "paper/main.tex", "page": page, "near": False, "quote": quote,
+            "boxes": [[0.1, y, 0.8, y + 0.05]] if page else []}
+    if kind == "suggestion":
+        segs = [["", "The crystal is read out by a "], ["del", "large"], ["ins", "dense"], ["", " array of small sensors."]]
+        base.update(change=segs, full=segs)
+    else:
+        base.update(messages=[{"by": "Robin Vale", "text": "Cite more than our own work."}], anchor="far face")
+    return {**base, **extra}
+
+
+def items():
+    long = " ".join(f"w{i}" for i in range(1, 16))   # 15 words: over the 13 a segment keeps whole
+    full = [["", long + " "], ["del", "old"], ["ins", "new"], ["", " " + long]]
+    return [
+        item("s-1", 1, "design a reaches 292 kcpsmbq in the first set", 0.45, change=full, full=full),
+        item("s-2", 1, "these words are nowhere on the page", 0.25),
+        item("c-3", 1, "light spreads before it is detected", 0.55, "comment",
+             draft={"kind": "structural", "plan": ["Cite Maas 2009.", "Rebuild the paper."]}),
+        item("s-4", 1, "the crystal is read out by a dense array", 0.35),
+        item("s-5", None, "", 0),
+    ]
+
+
+def draft(path):
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    for y, t in zip((60, 120, 180), LINES):
+        page.insert_text((40, y), t, fontsize=11)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(path)
+
+
+@pytest.fixture
+def gh(tmp_path):
+    shutil.copytree(DEMO, tmp_path / "store")
+    main, drafts = tmp_path / "main", tmp_path / "drafts"
+    (main / "report").mkdir(parents=True)
+    (main / "report" / "sources-paper.json").write_text(json.dumps({**sources(), "facts": {}, "claims": [], "unsourced": []}))
+    (main / ITEMS).write_text(json.dumps({"paper": "paper", "built": "2026-12-20", "items": items()}))
+    (main / DECISIONS).write_text(json.dumps({"zz-gone": OLD, "s-4": DONE}))
+    draft(drafts / "paper" / "draft.pdf")
+    g = FakeGitHub(tmp_path / "store")
+    g.repos[STUDY] = {"main": main, "drafts": drafts}
+    g.start()
+    yield g
+    g.stop()
+
+
+@pytest.fixture
+def browser():
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+def open_page(browser, gh, width=390, height=844, url=None):
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    ctx.add_init_script("localStorage.setItem('ps.token', 'fake')")
+    pg = ctx.new_page()
+    pg.errors = []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    pg.goto(url or f"{gh.url}?study={STUDY}#/")
+    return pg
+
+
+@pytest.fixture
+def page(browser, gh):
+    return open_page(browser, gh)
+
+
+def open_review(page):
+    page.locator(".page canvas").first.wait_for(timeout=30000)
+    if not page.locator("#panel").is_visible():
+        page.locator("button[title*='Facts, claims']").click()
+    page.locator("#panel .ptab", has_text="Review").click()
+    page.locator("#panel .rv").wait_for(timeout=10000)
+
+
+def jump(page, k):
+    page.locator("#panel .rv-dot").nth(k).click()
+    page.wait_for_function(f"() => document.querySelector('#panel .rv-of').textContent.trim() === '{k + 1} of 5'", timeout=5000)
+
+
+def card(page):
+    return page.locator("#panel .rv")
+
+
+def button(page, name):
+    return page.locator("#panel .rv-acts button", has_text=name)
+
+
+def decisions(gh):
+    return json.loads((gh.repos[STUDY]["main"] / DECISIONS).read_text())
+
+
+def wait_commits(page, gh, n):
+    for _ in range(100):
+        if len(gh.commits) >= n:
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"{len(gh.commits)} commits, expected {n}")
+
+
+def test_a_near_item_is_marked_just_above_the_words_that_follow(page, gh):
+    data = json.loads((gh.repos[STUDY]["main"] / ITEMS).read_text())
+    data["items"][0].update(near=True, quote="light spreads before it is detected")   # line 3, baseline 180 of 300 pt
+    (gh.repos[STUDY]["main"] / ITEMS).write_text(json.dumps(data))
+    page.reload()
+    open_review(page)
+    jump(page, 0)
+    tint, sheet = page.locator(".rv-tint").bounding_box(), page.locator(".page").first.bounding_box()
+    assert 0.55 < (tint["y"] - sheet["y"]) / sheet["height"] < 0.575 and tint["height"] <= 3
+    assert "it sat just above the mark" in card(page).inner_text()
+
+
+def test_an_empty_list_keeps_the_tab(page, gh):
+    (gh.repos[STUDY]["main"] / ITEMS).write_text(json.dumps({"paper": "paper", "built": "2026-12-20", "items": []}))
+    page.reload()
+    page.locator(".page canvas").first.wait_for(timeout=30000)
+    page.locator("button[title*='Facts, claims']").click()
+    page.locator("#panel .ptab", has_text="Review · 0").click()
+    assert "No suggestion or comment is open." in page.locator("#panel").inner_text()
+    assert not page.errors
+
+
+def test_no_items_file_no_tab(page, gh):
+    (gh.repos[STUDY]["main"] / ITEMS).unlink()
+    page.reload()
+    page.locator(".page canvas").first.wait_for(timeout=30000)
+    page.locator("button[title*='Facts, claims']").click()
+    assert page.locator("#panel .ptab", has_text="Checks").count() == 1
+    assert page.locator("#panel .ptab", has_text="Review").count() == 0
+    assert page.locator(".rv-tick, .rv-tint, .rv-bar").count() == 0
+    assert not page.errors
+
+
+@pytest.mark.parametrize("name,text", [(ITEMS, '{"paper": "paper"}'), (DECISIONS, "[1]"), (ITEMS, "{")])
+def test_a_bad_file_is_named(page, gh, name, text):
+    (gh.repos[STUDY]["main"] / name).write_text(text)
+    page.reload()
+    page.get_by_text("Could not open the study").wait_for(timeout=30000)
+    assert name in page.locator("#main").inner_text()
+
+
+def test_the_count_and_the_card(page, gh):
+    open_review(page)
+    assert page.locator("#panel .ptab", has_text="Review").inner_text() == "Review · 4", "five items, one decided"
+    assert page.locator("#panel .rv-dot").count() == 5
+    jump(page, 0)
+    text = card(page).inner_text()
+    assert "Robin Vale · 15 Dec · Introduction" in text and "suggestion" in text
+    before, after = page.locator("#panel .rv-box").nth(0), page.locator("#panel .rv-box").nth(1)
+    # 6 words each side of the change, the rest "…"
+    assert before.inner_text().strip() == "… w10 w11 w12 w13 w14 w15 old w1 w2 w3 w4 w5 w6 …"
+    assert after.inner_text().strip() == "… w10 w11 w12 w13 w14 w15 new w1 w2 w3 w4 w5 w6 …"
+    assert before.locator(".rv-del").inner_text() == "old" and after.locator(".rv-ins").inner_text() == "new"
+    before.click()
+    whole = page.locator("#panel .rv-full")
+    assert "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 old w1" in whole.inner_text()
+    whole.click()
+    assert page.locator("#panel .rv-full").count() == 0
+    jump(page, 2)
+    text = card(page).inner_text()
+    assert "Cite more than our own work." in text and "Cite Maas 2009." in text and "comment" in text
+    jump(page, 4)
+    assert "Not in the PDF (commented out or removed)" in card(page).inner_text()
+    assert not page.errors
+
+
+def test_a_quote_not_on_the_page_gets_no_mark(page, gh):
+    open_review(page)
+    jump(page, 1)
+    assert "Not found on this draft's page 1" in card(page).inner_text()
+    assert "1 item not found on this draft" in card(page).inner_text()
+    assert page.locator(".rv-tint, .rv-bar").count() == 0
+    # ticks: the other undecided items that are on the page (s-1 and c-3); not s-2 (not found), s-4 (decided), s-5 (no page)
+    assert sorted(page.locator(".rv-tick").evaluate_all("e => e.map(x => x.dataset.id)")) == ["c-3", "s-1"]
+    page.locator(".rv-tick[data-id='s-1']").click()
+    page.wait_for_function("() => document.querySelector('#panel .rv-of').textContent.trim() === '1 of 5'", timeout=5000)
+    tint, sheet = page.locator(".rv-tint").first.bounding_box(), page.locator(".page").first.bounding_box()
+    # the words stand on the baseline 60 of a 300 pt page (11 pt type), so their line begins near 0.17: not at the box's 0.45
+    assert 0.16 < (tint["y"] - sheet["y"]) / sheet["height"] < 0.19 and page.locator(".rv-bar").count() == 1
+    assert [t for t in page.locator(".rv-tick").evaluate_all("e => e.map(x => x.dataset.id)")] == ["c-3"], "the current item has a bar, not a tick"
+    page.wait_for_timeout(800)
+    tint, panel = page.locator(".rv-tint").first.bounding_box(), page.locator("#panel").bounding_box()
+    assert 50 <= tint["y"] and tint["y"] + tint["height"] <= panel["y"], "in view above the sheet"
+    assert not page.errors
+
+
+def test_a_tap_writes_the_decision_and_keeps_the_rest(page, gh):
+    open_review(page)
+    jump(page, 0)
+    button(page, "Approve").click()
+    wait_commits(page, gh, 1)
+    d = decisions(gh)
+    assert d["zz-gone"] == OLD and d["s-4"] == DONE
+    assert set(d) == {"zz-gone", "s-4", "s-1"}
+    assert d["s-1"]["action"] == "approve" and d["s-1"]["by"] == "tester" and d["s-1"]["note"] == "" and d["s-1"]["at"].startswith("20")
+    assert gh.commits[0][0] == DECISIONS
+    page.wait_for_function("() => [...document.querySelectorAll('#panel .ptab')].some(t => t.textContent === 'Review · 3')", timeout=5000)
+    assert page.locator("#panel .rv-of").inner_text() == "2 of 5", "on to the next item"
+    jump(page, 0)
+    assert "Approved" in card(page).inner_text()
+    button(page, "Decline").click()   # changed until done: the later tap replaces the earlier
+    wait_commits(page, gh, 2)
+    assert decisions(gh)["s-1"]["action"] == "decline" and decisions(gh)["s-1"]["note"] == ""
+    assert not page.errors
+
+
+def test_a_comment_needs_a_note(page, gh):
+    open_review(page)
+    jump(page, 0)
+    button(page, "Comment").click()
+    page.locator("#panel .rv-acts button", has_text="Save").click()
+    page.wait_for_timeout(500)
+    assert not gh.commits and page.locator("#panel textarea").count() == 1
+    page.locator("#panel textarea").fill("Where was this deleted?")
+    page.locator("#panel .rv-acts button", has_text="Save").click()
+    wait_commits(page, gh, 1)
+    assert decisions(gh)["s-1"]["action"] == "comment" and decisions(gh)["s-1"]["note"] == "Where was this deleted?"
+    assert not page.errors
+
+
+def test_a_done_item_has_no_buttons(page, gh):
+    open_review(page)
+    jump(page, 3)
+    assert "Done on 20 Dec" in card(page).inner_text()
+    assert page.locator("#panel .rv-acts button").count() == 0
+
+
+def test_an_item_done_meanwhile_is_not_overwritten(page, gh):
+    open_review(page)
+    jump(page, 0)
+    (gh.repos[STUDY]["main"] / DECISIONS).write_text(json.dumps({"s-1": DONE}))   # the command-line tool ran
+    button(page, "Decline").click()
+    page.get_by_text("Not saved", exact=False).wait_for(timeout=5000)
+    assert not gh.commits and decisions(gh) == {"s-1": DONE}
+    page.wait_for_function("() => document.querySelector('#panel .rv').textContent.includes('Done on 20 Dec')", timeout=5000)
+
+
+def test_read_only_shows_no_buttons(browser, gh):
+    gh.study_push = False
+    page = open_page(browser, gh)
+    open_review(page)
+    jump(page, 0)
+    assert "Robin Vale" in card(page).inner_text()
+    assert page.locator("#panel .rv-acts button, #panel textarea").count() == 0
+    jump(page, 3)
+    assert "Done on 20 Dec" in card(page).inner_text()
+
+
+def test_a_redraw_keeps_the_item_the_sentence_and_the_comment(page, gh):
+    open_review(page)
+    jump(page, 2)
+    button(page, "Comment").click()
+    page.locator("#panel textarea").fill("half a thought")
+    page.locator("#panel .rv-box").first.click()
+    assert page.locator("#panel .rv-full").count() == 1
+    page.wait_for_timeout(9000)   # the first poll records where the branch is
+    gh.their_study_edit(STUDY, DECISIONS, lambda d: d.update({"s-1": {**OLD, "action": "approve"}}))
+    page.wait_for_function("() => [...document.querySelectorAll('#panel .ptab')].some(t => t.textContent === 'Review · 3')", timeout=25000)
+    assert page.locator("#panel .rv-of").inner_text() == "3 of 5"
+    assert page.locator("#panel .rv-full").count() == 1
+    assert page.locator("#panel textarea").input_value() == "half a thought"
+    assert not page.errors
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (375, 667), (1280, 800)])
+def test_the_buttons_stay_on_screen(browser, gh, width, height):
+    edits = json.loads((DEMO / "report" / "edits-paper.json").read_text())
+    edits["edits"] = edits["edits"] * 6   # five tabs, with two-figure counts
+    (gh.repos[STUDY]["main"] / "report" / "edits-paper.json").write_text(json.dumps(edits))
+    page = open_page(browser, gh, width, height)
+    open_review(page)
+    panel = page.locator("#panel").bounding_box()
+    for k in range(3):
+        jump(page, k)
+        for el in (button(page, "Approve"), page.locator("#panel .rv-of"), page.locator("#panel .rv-dot").last):
+            box = el.bounding_box()
+            assert box["y"] >= panel["y"] and box["y"] + box["height"] <= height + 0.5 and box["x"] + box["width"] <= width + 0.5
+    assert page.locator("#panel .ptabs").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), "the tab row does not overflow"
+    assert page.locator("#panel .ptab").count() == 5
+
+
+def test_the_demo_shows_the_tab(browser, gh):
+    page = open_page(browser, gh, url=f"{gh.url}?demo&study=demo#/")
+    open_review(page)
+    assert page.locator("#panel .ptab", has_text="Review").inner_text().startswith("Review · ")
+    assert page.locator(".rv-tick").count() >= 1
+    assert "not found on this draft" not in card(page).inner_text()
+    button(page, "Approve").click()
+    page.wait_for_function("() => document.querySelector('#panel .rv-of').textContent.trim().startsWith('2 of')", timeout=5000)
+    assert not page.errors

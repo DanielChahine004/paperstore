@@ -86,6 +86,15 @@ browser, so the site holds no papers, and it works on a phone.
   person, with the wording since changed folded below and a switch to hide
   the bars. Claim and fact marks are low-strength tints that keep the words
   at 4.5:1 contrast or better, in both themes.
+  If it has `report/review-items-<paper>.json` (written by study-kit's review
+  build from the open Overleaf suggestions and comments), a Review tab shows
+  them one card at a time (Before and After, or the comment and its drafted
+  answer; tap for the whole sentence) with Approve, Decline and Comment. A tap
+  is a commit to `report/review-decisions-<paper>.json`; nothing is sent to
+  Overleaf, and a decision a command-line tool has marked `done` is closed. The
+  open item is tinted in the draft and the other undecided ones have a tick in
+  the margin, placed where their words stand in this build; an item whose words
+  are not on its page says so instead. `?demo&study=demo` shows it on a sample.
 
 ## Your own store
 

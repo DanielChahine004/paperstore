@@ -1,0 +1,248 @@
+{
+ "paper": "paper",
+ "built": "2026-11-18",
+ "items": [
+  {
+   "id": "s-demo1",
+   "kind": "suggestion",
+   "by": "Robin Vale",
+   "date": "2026-11-17",
+   "section": "Introduction",
+   "title": "Adds why depth matters",
+   "file": "paper/main.tex",
+   "change": [
+    [
+     "",
+     "A thick crystal stops more photons, but a depth that is not measured blurs the image "
+    ],
+    [
+     "ins",
+     "away from the centre of the scanner"
+    ],
+    [
+     "del",
+     "everywhere"
+    ],
+    [
+     "",
+     "."
+    ]
+   ],
+   "full": [
+    [
+     "",
+     "A thick crystal stops more photons, but a depth that is not measured blurs the image "
+    ],
+    [
+     "ins",
+     "away from the centre of the scanner"
+    ],
+    [
+     "del",
+     "everywhere"
+    ],
+    [
+     "",
+     "."
+    ]
+   ],
+   "page": 1,
+   "near": false,
+   "quote": "a thick crystal stops more photons but a depth that is not measured blurs the image away from the centre of the scanner",
+   "boxes": [
+    [
+     0.1238,
+     0.1489,
+     0.8585,
+     0.1714
+    ],
+    [
+     0.1238,
+     0.1742,
+     0.535,
+     0.1966
+    ]
+   ]
+  },
+  {
+   "id": "c-demo2",
+   "kind": "comment",
+   "by": "Robin Vale",
+   "date": "2026-11-17",
+   "section": "Introduction",
+   "title": "Say which width you mean.",
+   "file": "paper/main.tex",
+   "messages": [
+    {
+     "by": "Robin Vale",
+     "text": "Say which width you mean."
+    }
+   ],
+   "anchor": "so its width carries the depth.",
+   "draft": {
+    "kind": "fix",
+    "old": "so its width carries the depth.",
+    "new": "so the width of the light spot carries the depth.",
+    "reply": "Named the width of the light spot.",
+    "full": [
+     [
+      "",
+      "so "
+     ],
+     [
+      "del",
+      "its"
+     ],
+     [
+      "ins",
+      "the"
+     ],
+     [
+      "",
+      " width "
+     ],
+     [
+      "ins",
+      "of the light spot "
+     ],
+     [
+      "",
+      "carries the depth."
+     ]
+    ]
+   },
+   "page": 1,
+   "near": false,
+   "quote": "so its width carries the depth",
+   "boxes": [
+    [
+     0.4419,
+     0.1994,
+     0.721,
+     0.2219
+    ]
+   ]
+  },
+  {
+   "id": "s-demo3",
+   "kind": "suggestion",
+   "by": "Robin Vale",
+   "date": "2026-11-17",
+   "section": "Introduction",
+   "title": "Softens the cost claim",
+   "file": "paper/main.tex",
+   "change": [
+    [
+     "",
+     "The second places them on both faces and costs twice as much, which is "
+    ],
+    [
+     "ins",
+     "rarely"
+    ],
+    [
+     "del",
+     "not"
+    ],
+    [
+     "",
+     " acceptable in a long scanner."
+    ]
+   ],
+   "full": [
+    [
+     "",
+     "The second places them on both faces and costs twice as much, which is "
+    ],
+    [
+     "ins",
+     "rarely"
+    ],
+    [
+     "del",
+     "not"
+    ],
+    [
+     "",
+     " acceptable in a long scanner."
+    ]
+   ],
+   "page": 1,
+   "near": false,
+   "quote": "the second places them on both faces and costs twice as much which is rarely acceptable in a long scanner",
+   "boxes": [
+    [
+     0.3102,
+     0.3223,
+     0.8485,
+     0.3448
+    ],
+    [
+     0.1238,
+     0.3476,
+     0.6105,
+     0.3701
+    ]
+   ]
+  },
+  {
+   "id": "c-demo4",
+   "kind": "comment",
+   "by": "Robin Vale",
+   "date": "2026-11-17",
+   "section": "Introduction",
+   "title": "Could scattering be a design choice?",
+   "file": "paper/main.tex",
+   "messages": [
+    {
+     "by": "Robin Vale",
+     "text": "Could scattering be a design choice? Worth a paragraph."
+    }
+   ],
+   "anchor": "a fixed property of the material",
+   "draft": {
+    "kind": "structural",
+    "plan": [
+     "Add a paragraph on engineered scattering.",
+     "Cite one published example."
+    ]
+   },
+   "page": 1,
+   "near": false,
+   "quote": "is treated as a fixed property of the material",
+   "boxes": [
+    [
+     0.2911,
+     0.4217,
+     0.7123,
+     0.4441
+    ]
+   ]
+  },
+  {
+   "id": "s-demo5",
+   "kind": "suggestion",
+   "by": "Robin Vale",
+   "date": "2026-11-17",
+   "section": "Introduction",
+   "title": "Comments out an aside",
+   "file": "paper/main.tex",
+   "change": [
+    [
+     "del",
+     "This aside was cut."
+    ]
+   ],
+   "full": [
+    [
+     "del",
+     "This aside was cut."
+    ]
+   ],
+   "page": null,
+   "near": false,
+   "quote": "",
+   "boxes": []
+  }
+ ]
+}

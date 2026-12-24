@@ -39,6 +39,8 @@ class FakeGitHub:
         self.repos = {}     # other readable repositories: {"owner/name": {branch: folder}}
         self.others = []    # files someone else changed, one per commit of theirs (their_edit)
         self.reads = []     # (repo, ref, path) read from those
+        self.study_push = True   # False: a read-only collaborator on those
+        self.moves = {}      # repo -> files someone else changed on its main branch (their_study_edit)
         self.lock = threading.Lock()
         fake = self
 
@@ -81,12 +83,18 @@ class FakeGitHub:
                 m = re.fullmatch(rf"/repos/{REPO}/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)", p)
                 if m:
                     return self.send(200, {"files": [{"filename": f} for f in fake.others[int(m[1], 16):int(m[2], 16)]]})
+                m = re.fullmatch(r"/repos/([^/]+/[^/]+)/commits/main", p)
+                if m and m[1] in fake.repos:
+                    return self.send(200, f"{len(fake.moves.get(m[1], [])):040x}".encode(), "text/plain")
+                m = re.fullmatch(r"/repos/([^/]+/[^/]+)/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)", p)
+                if m and m[1] in fake.repos:
+                    return self.send(200, {"files": [{"filename": f} for f in fake.moves.get(m[1], [])[int(m[2], 16):int(m[3], 16)]]})
                 m = re.fullmatch(r"/repos/([^/]+/[^/]+)(?:/contents/(.*))?", p)
                 repo = m and m.group(1)
                 if repo == REPO and m.group(2) is None:
                     return self.send(200, {"full_name": REPO, "permissions": {"push": fake.push, "admin": False}})
                 if repo in fake.repos and m.group(2) is None:
-                    return self.send(200, {"full_name": repo, "permissions": {"push": False, "admin": False}})
+                    return self.send(200, {"full_name": repo, "permissions": {"push": fake.study_push, "admin": False}})
                 if not m or m.group(2) is None:
                     return self.send(404, {"message": "Not Found"})
                 rel = unquote(m.group(2))
@@ -129,11 +137,12 @@ class FakeGitHub:
 
             def do_PUT(self):
                 p = self.api()
-                prefix = f"/repos/{REPO}/contents/"
-                if p is None or not p.startswith(prefix):
+                m = p and re.fullmatch(r"/repos/([^/]+/[^/]+)/contents/(.*)", p)
+                if not m or (m[1] != REPO and not (m[1] in fake.repos and fake.study_push)):
                     return self.send(404, {"message": "Not Found"})
+                root = fake.store if m[1] == REPO else Path(fake.repos[m[1]]["main"])
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                f = fake.store / unquote(p[len(prefix):])
+                f = root / unquote(m[2])
                 with fake.lock:
                     if fake.conflicts:
                         fake.conflicts -= 1
@@ -144,7 +153,7 @@ class FakeGitHub:
                     data = base64.b64decode(body["content"])
                     f.parent.mkdir(parents=True, exist_ok=True)
                     f.write_bytes(data)
-                    fake.commits.append((str(f.relative_to(fake.store)).replace("\\", "/"), body["message"]))
+                    fake.commits.append((str(f.relative_to(root)).replace("\\", "/"), body["message"]))
                 return self.send(200, {"content": {"sha": sha(data)}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -158,6 +167,15 @@ class FakeGitHub:
             change(data)
             f.write_text(json.dumps(data), encoding="utf-8")
             self.others.append(rel)
+
+    def their_study_edit(self, repo, rel, change):
+        """Someone else's commit on another repository's main: change(data) edits the JSON file `rel`."""
+        f = Path(self.repos[repo]["main"]) / rel
+        with self.lock:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            change(data)
+            f.write_text(json.dumps(data), encoding="utf-8")
+            self.moves.setdefault(repo, []).append(rel)
 
     def start(self):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

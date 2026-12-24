@@ -163,6 +163,7 @@ class StaticSource {   // a read-only store served beside the viewer (the demo);
 	async text(path) { if (path in this.mem) return this.mem[path]; const r = await fetch(this.base + path); return r.ok ? r.text() : null; }
 	async bytes(path) { const r = await fetch(this.base + path); if (!r.ok) throw new Error(path + " not found"); return r.arrayBuffer(); }
 	async blob(path) { const r = await fetch(this.base + path); return r.ok ? r.blob() : null; }
+	async req() { return new Response(JSON.stringify({ permissions: { push: this.canEdit } })); }   // the demo study's "repository": only its permissions are asked
 	async list(dir) { const t = await this.text(dir + "/index.txt"); return t ? t.split(/\s+/).filter(Boolean) : []; }
 	async update(path, change) { this.mem[path] = change(await this.text(path)); return this.mem[path]; }
 }
@@ -499,9 +500,9 @@ async function flush(key) {
 		if (q.patches.size) flush(key);
 	}
 }
-addEventListener("beforeunload", (e) => { if (Object.values(pending).some((q) => q.saving || q.patches.size)) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { if (S.study?.rv?.saving || Object.values(pending).some((q) => q.saving || q.patches.size)) e.preventDefault(); });
 // live.js holds a reload of a new version while the reader is in the middle of something
-window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing || !!R?.edit;
+window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing || !!R?.edit || !!S.study?.rv?.saving || !!S.study?.rv?.drafts.size;
 async function removeNote(key, id) {
 	try { await saveNotes(key, (list) => list.filter((x) => x.id !== id), `${key}: delete claim ${id}`); refreshReader(); }
 	catch (e) { toast(e.message, 5000); }
@@ -620,6 +621,7 @@ function togglePanel(on = !R.panel) {
 	setPanel(on);
 	R.panelBtn?.classList.toggle("on", on);
 	if (a) rescaleAt(a, true);
+	if (R.study) drawReviewMarks();
 }
 
 // ---- zoom: R.zoom is relative to the width of the screen, and 1 (a page as wide as the screen) is how every paper opens
@@ -1102,6 +1104,8 @@ async function loadStudy() {
 		try { st.edits = JSON.parse(et); } catch (e) { throw new Error(`report/edits-${st.paper}.json could not be read (${e.message})`); }
 		if (!Array.isArray(st.edits.edits)) throw new Error(`report/edits-${st.paper}.json has no "edits" list`);
 	}
+	st.rv = { cur: null, full: false, fullY: 0, drafts: new Map(), saving: false };   // the Review tab's place, kept across redraws and a rebuilt draft
+	await loadReview();
 }
 
 function studyError(e) {
@@ -1133,7 +1137,7 @@ async function studyView(kind, ref) {
 		if (R !== S.studyR) { leaveReader(); R = S.studyR; readerBar(); setPanel(R.panel); if (R.doc) { await layout(); scrollTo(0, R.y || 0); } drawPanel(); }
 	} else {
 		leaveReader();
-		R = S.studyR = { study: true, key: "", paper: {}, tab: "facts", panel: !small() || !!kind, pages: [], links: [], zoom: 1 };
+		R = S.studyR = { study: true, key: "", paper: {}, tab: st.keep?.tab || "facts", panel: st.keep?.panel ?? (!small() || !!kind), pages: [], links: [], zoom: 1 };
 		readerBar();
 		setPanel(R.panel);
 		drawPanel();
@@ -1148,6 +1152,7 @@ async function studyView(kind, ref) {
 			return;
 		}
 		R.links = await scanLinks();
+		await placeReview();
 		if (R !== S.studyR) return;
 		await layout();
 		drawPanel();
@@ -1445,12 +1450,240 @@ function editsPanel() {
 		})];
 }
 
+// ---- review: a supervisor's Overleaf suggestions and comments, decided by the author -------------
+// report/review-items-<paper>.json (written by study-kit) holds them; a tap writes
+// report/review-decisions-<paper>.json in the study repository. Nothing here talks to Overleaf.
+
+const reviewFile = (kind) => `report/review-${kind}-${S.study.paper}.json`;
+function parseNamed(path, text) {
+	try { return JSON.parse(text); } catch (e) { throw new Error(`${path} could not be read (${e.message})`); }
+}
+function decisionsIn(path, text) {   // {item id: {action, note, at, by, done?}}
+	const d = parseNamed(path, text);
+	if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error(`${path} is not an object of decisions by item id`);
+	return d;
+}
+async function loadReview() {
+	const st = S.study, ip = reviewFile("items"), dp = reviewFile("decisions");
+	const it = await st.src.text(ip);
+	if (it == null) { st.review = null; return; }   // no file: no feature
+	const items = parseNamed(ip, it)?.items;
+	if (!Array.isArray(items)) throw new Error(`${ip} has no "items" list`);
+	for (const x of items) {
+		const bad = !x.id || !["suggestion", "comment"].includes(x.kind) ? "has no id or a kind that is neither suggestion nor comment"
+			: x.page != null && !(Array.isArray(x.boxes) && x.boxes.length) ? "names a page and no boxes"
+			: x.kind === "suggestion" && !Array.isArray(x.full) ? "has no full segments"
+			: x.kind === "comment" && !Array.isArray(x.messages) ? "has no messages"
+			: x.draft && !["fix", "reply", "structural"].includes(x.draft.kind) ? "has a draft of an unknown kind"
+			: x.draft?.kind === "fix" && !Array.isArray(x.draft.full) ? "has a fix with no full segments" : "";
+		if (bad) throw new Error(`${ip}: item ${x.id || "?"} ${bad}`);
+	}
+	const dt = await st.src.text(dp);
+	st.decisions = dt == null ? {} : decisionsIn(dp, dt);
+	st.review = items;
+}
+
+// Each item's place is where its quote's words stand, in order, on its page of the draft shown. The draft is
+// another build than the one its boxes came from (lines move), so the boxes only choose between two places
+// that read the same; an item whose words are not there gets no mark and says so.
+const WORD_GAP = 40;   // characters the draft may print between two of the quote's words (a number, a mark, a subscript)
+function wordsInOrder(text, quote) {   // every [start, end) of the page's text holding all the words in order
+	const words = String(quote || "").split(/\s+/).map((w) => w.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean), out = [];
+	if (!words.length) return out;
+	for (let start = text.indexOf(words[0]); start >= 0; start = text.indexOf(words[0], start + 1)) {
+		let pos = start + words[0].length, k = 1;
+		for (; k < words.length; k++) {
+			const a = text.indexOf(words[k], pos);
+			if (a < 0 || a - pos > WORD_GAP) break;
+			pos = a + words[k].length;
+		}
+		if (k === words.length) out.push([start, pos]);
+	}
+	return out;
+}
+async function placeReview() {   // R.rvFound: item id -> { left: its page's text block, lines: the boxes to mark }, only for items found
+	const r = R, items = S.study.review;
+	if (!items || !r?.study || !r.doc) return;
+	const found = new Map(), pages = {};
+	for (const x of items) {
+		if (x.page == null || x.page > r.doc.numPages) continue;
+		pages[x.page] ??= r.doc.getPage(x.page).then(async (page) => {
+			const T = pageStream(await page.getTextContent()), vp = page.getViewport({ scale: 1 });
+			return { T, vp, left: textLeft(T, vp) };
+		});
+		const P = await pages[x.page], at = x.boxes[0][1];
+		const lines = wordsInOrder(P.T.text, x.quote).map(([a, b]) => rangeLines(P.T, P.vp, a, b)).sort((a, b) => Math.abs(a[0][1] - at) - Math.abs(b[0][1] - at))[0];
+		if (!lines) continue;
+		// text that is not in the PDF (commented out) is marked just above the words that follow it
+		found.set(x.id, { left: P.left, lines: x.near ? [[lines[0][0], lines[0][1] - 0.004, lines[0][2], lines[0][1] - 0.001]] : lines });
+	}
+	r.rvFound = found;
+}
+
+const reviewItem = () => {
+	const st = S.study;
+	return st.review.find((x) => x.id === st.rv.cur) || st.review.find((x) => !st.decisions[x.id]) || st.review[0];
+};
+const openCount = () => S.study.review.filter((x) => !S.study.decisions[x.id]).length;
+function reviewHue(by) {   // the person's hue as in the edit bars; someone with no edit bar takes the next one
+	const known = S.study.edits ? editors() : [], at = known.find((p) => p.name === by);
+	if (at) return at.hue;
+	const others = [...new Set(S.study.review.map((x) => x.by))].filter((n) => !known.some((p) => p.name === n));
+	return EDIT_HUES[(known.length + others.indexOf(by)) % EDIT_HUES.length];
+}
+
+// on the page: the open item tinted with a bar in the margin, every other undecided one a short tick
+// there to tap; further out than the edit bars (EDIT_SLOTS), so neither lies on the other
+function drawReviewMarks() {
+	$$(".rv-tint, .rv-bar, .rv-tick").forEach((x) => x.remove());
+	const st = S.study;
+	if (!st?.review || !R?.study || !R.rvFound) return;
+	const open = R.tab === "review" && R.panel ? reviewItem() : null, last = {};
+	const margin = (left) => `left:max(1px, calc(${left * 100}% - 28px))`;
+	const top1 = (x) => R.rvFound.get(x.id).lines[0][1];
+	for (const x of st.review.filter((y) => R.rvFound.has(y.id)).sort((a, b) => a.page - b.page || top1(a) - top1(b))) {
+		const P = R.pages[x.page], { left, lines } = R.rvFound.get(x.id);
+		if (!P) continue;
+		const hue = reviewHue(x.by), top = Math.min(...lines.map((b) => b[1])), bottom = Math.max(...lines.map((b) => b[3]));
+		if (x === open) {
+			for (const [a, b, c, d] of lines) P.div.append(el("div", { class: "rv-tint", style: `left:${a * 100}%;top:${b * 100}%;width:${(c - a) * 100}%;height:${(d - b) * 100}%;--ed:${hue}` }));
+			P.div.append(el("div", { class: "rv-bar", style: `${margin(left)};top:${top * 100}%;height:${(bottom - top) * 100}%;--ed:${hue}` }));
+		} else if (!st.decisions[x.id]) {
+			const y = Math.max(top, (last[x.page] ?? -1) + 0.014);   // ticks of items that start on one line stand one under another
+			last[x.page] = y;
+			P.div.append(el("button", { class: "rv-tick", "data-id": x.id, title: `${x.by}: ${x.title}`, "aria-label": `Review: ${x.title}`,
+				style: `${margin(left)};top:${y * 100}%;--ed:${hue}`, onclick: (e) => { e.stopPropagation(); goReview(x.id); } }));
+		}
+	}
+}
+
+function goReview(id) {   // an item: its card in the panel, its place in the draft above the sheet
+	const st = S.study;
+	if (st.rv.cur !== id) Object.assign(st.rv, { cur: id, full: false, fullY: 0 });
+	R.tab = "review";
+	if (!R.panel) togglePanel(true);
+	drawStudyPanel();
+	const x = reviewItem(), at = x && R.rvFound?.get(x.id), P = at && R.pages[x.page];
+	if (P) scrollTo({ top: Math.max(0, P.div.offsetTop + at.lines[0][1] * P.h - (small() ? 80 : innerHeight / 3)), behavior: "smooth" });
+}
+
+async function decide(x, action, note) {
+	const st = S.study, path = reviewFile("decisions");
+	st.rv.saving = true;
+	drawStudyPanel();
+	try {
+		const body = await st.src.update(path, (old) => {
+			const all = old == null ? {} : decisionsIn(path, old);
+			if (all[x.id]?.done) throw new Error(`this item was done on ${all[x.id].done} and can no longer be changed`);
+			all[x.id] = { action, note, at: new Date().toISOString(), by: S.me };
+			return JSON.stringify(all, null, 1) + "\n";
+		}, `${st.paper}: ${action} ${x.id}`);
+		st.decisions = decisionsIn(path, body);
+		st.rv.drafts.delete(x.id);
+		st.rv.saving = false;
+		if (!st.src.writable) toast("Demo: kept until you reload");
+		const next = st.review[st.review.indexOf(x) + 1];
+		if (next && st.rv.cur === x.id && R?.study) return goReview(next.id);
+	} catch (e) {
+		st.rv.saving = false;
+		toast(`Not saved: ${e.message}`, 6000);
+		await loadReview().catch((err) => toast(err.message, 6000));
+	}
+	if (R?.study) { drawStudyPanel(); drawReviewMarks(); }
+}
+
+// Before and After keep 6 words either side of each change (as study-kit's review page does)
+function tight(f, N = 6) {
+	return f.map(([k, x], i) => {
+		if (k) return [k, x];
+		const w = x.split(/(\s+)/);
+		if (w.filter((y) => y.trim()).length <= 2 * N + 1) return ["", x];
+		const head = w.join("").match(new RegExp("^(\\s*\\S+){" + N + "}\\s*"))[0], tail = w.join("").match(new RegExp("(\\s*\\S+){" + N + "}\\s*$"))[0];
+		return ["", i === 0 ? "…" + tail : i === f.length - 1 ? head + "…" : head + " … " + tail];
+	});
+}
+const sideOf = (segs, drop) => segs.filter(([k]) => k !== drop).map(([k, t]) => (k ? el("span", { class: "rv-" + k }, t) : t));   // Before drops the insertions, After the deletions
+const beforeAfter = (segs, whole) => { const f = whole ? segs : tight(segs); return [["Before", sideOf(f, "ins")], ["After", sideOf(f, "del")]]; };
+function reviewParts(x, whole) {   // [label, content] of each box of an item's card
+	if (x.kind === "suggestion") return beforeAfter(x.full, whole);
+	const d = x.draft, out = [["Comment", x.messages.map((m) => el("p", {}, el("b", {}, m.by + " "), m.text))]];
+	if (x.anchor && d?.kind !== "fix") out.push(["On the text", x.anchor]);   // a fix's Before already shows it
+	if (!d) out.push(["Drafted answer", "None yet."]);
+	else if (d.kind === "fix") { out.push(...beforeAfter(d.full, whole)); if (d.reply) out.push(["Reply to post, then resolve", d.reply]); }
+	else if (d.kind === "structural") out.push(["Plan", el("ol", {}, (d.plan || []).map((p) => el("li", {}, p)))]);
+	else out.push([d.resolve === false ? "Reply to post" : "Reply to post, then resolve", d.reply || ""]);
+	return out;
+}
+
+const day = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s || ""); return m ? `${+m[3]} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[m[2] - 1]}` : s || ""; };
+const SAID = { approve: "Approved", decline: "Declined", comment: "Comment" };
+const cutWatch = new ResizeObserver((es) => es.forEach(({ target: t }) => t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2)));
+
+function reviewPanel() {
+	const st = S.study, items = st.review;
+	if (!items.length) return el("p", { class: "empty" }, "No suggestion or comment is open.");
+	const x = reviewItem(), k = items.indexOf(x), d = st.decisions[x.id];
+	st.rv.cur = x.id;
+	const lost = R.rvFound ? items.filter((y) => y.page != null && !R.rvFound.has(y.id)).length : 0;
+	const where = x.page == null ? "Not in the PDF (commented out or removed)" : R.rvFound && !R.rvFound.has(x.id) ? `Not found on this draft's page ${x.page}`
+		: x.near ? "Not in the PDF; it sat just above the mark" : "";
+	const open = (full) => { st.rv.full = full; st.rv.fullY = 0; drawStudyPanel(); };
+	const part = ([label, content], whole) => {
+		const box = el("div", { class: "rv-box", onclick: whole ? null : () => open(true) }, content);
+		if (!whole) cutWatch.observe(box);
+		return el("div", { class: "rv-part" }, el("p", { class: "rv-lbl" }, label), box);
+	};
+	cutWatch.disconnect();
+	const mid = st.rv.full
+		? el("div", { class: "rv-mid rv-full", title: "Tap to close", onclick: () => { if (!String(getSelection())) open(false); }, onscroll: (e) => (st.rv.fullY = e.target.scrollTop) },
+			el("p", { class: "rv-lbl rv-close" }, "Whole sentence · tap to close"), reviewParts(x, true).map((p) => part(p, true)))
+		: el("div", { class: "rv-mid" }, reviewParts(x, false).map((p) => part(p, false)));
+
+	const draft = st.rv.drafts.get(x.id), busy = st.rv.saving || null;
+	const state = d ? `${SAID[d.action] || d.action}${d.note ? `: ${d.note}` : ""}` : "";
+	const act = (label, cls, onclick, extra = {}) => el("button", { class: "btn " + cls, disabled: busy, onclick, ...extra }, label);
+	let acts;
+	if (d?.done) acts = el("div", { class: "rv-done" }, el("p", { class: "rv-state" }, state), el("p", {}, `Done on ${day(d.done)}`));
+	else if (!st.canEdit) acts = el("p", { class: "rv-state" }, state || "Not decided");
+	else if (draft) acts = el("div", { class: "rv-write" }, draft, el("div", { class: "rv-acts" },
+		act("Cancel", "", () => { st.rv.drafts.delete(x.id); drawStudyPanel(); }),
+		act(busy ? "Saving…" : "Save", "primary", () => {
+			const note = draft.value.trim();
+			if (!note) { toast("A comment needs a note"); draft.focus(); return; }
+			decide(x, "comment", note);
+		})));
+	else acts = el("div", {}, el("p", { class: "rv-state" }, busy ? "Saving…" : state),
+		el("div", { class: "rv-acts" },
+			// a comment with no drafted answer has nothing to approve
+			act("✓ Approve", "rv-ok", () => decide(x, "approve", ""), x.kind === "comment" && !x.draft ? { disabled: true, title: "No drafted answer to approve yet" } : {}),
+			act("✗ Decline", "", () => decide(x, "decline", "")),
+			act("Comment", "", () => {
+				const ta = el("textarea", { rows: 3, placeholder: "Your comment", "aria-label": "Your comment" });
+				ta.value = d?.action === "comment" ? d.note : "";
+				st.rv.drafts.set(x.id, ta);
+				drawStudyPanel();
+				ta.focus();
+			})));
+
+	const step = (by, label, name) => el("button", { class: "rv-step", "aria-label": name, disabled: !items[k + by] || null, onclick: () => goReview(items[k + by].id) }, label);
+	const nav = el("div", { class: "rv-nav" }, step(-1, "‹", "Previous item"),
+		el("div", { class: "rv-dots" }, items.map((y, i) => el("button", { class: `rv-dot ${st.decisions[y.id]?.action || ""}${y === x ? " cur" : ""}`, "aria-label": `Item ${i + 1}: ${y.title}`, onclick: () => goReview(y.id) }))),
+		el("span", { class: "rv-of" }, `${k + 1} of ${items.length}`), step(1, "›", "Next item"));
+	if (st.rv.full) requestAnimationFrame(() => (mid.scrollTop = st.rv.fullY));
+	return el("div", { class: "rv", style: `--ed:${reviewHue(x.by)}` },
+		lost ? el("p", { class: "rv-warn" }, `${lost} item${lost === 1 ? "" : "s"} not found on this draft`) : null,
+		el("div", { class: "rv-hd" }, el("span", {}, el("b", {}, x.by || "Someone"), [day(x.date), x.section].filter(Boolean).map((t) => ` · ${t}`)), el("span", {}, x.kind)),
+		where ? el("p", { class: "rv-warn" }, where) : null,
+		mid, acts, nav);
+}
+
 const useOf = (ref) => S.study.data.claims.findIndex((u) => u.refs.includes(ref));
 const linkOn = (L) => R.sel && L.kind === R.sel.kind && (L.kind === "fact" ? L.ref === R.sel.ref : S.study.data.claims[R.sel.use]?.refs.includes(L.ref));
 
 function drawLinks() {
 	$$(".srclink, .srchl, .edmark, .edext").forEach((h) => h.remove());
 	drawEditMarks();
+	drawReviewMarks();
 	const drawn = new Set();   // a sentence that several \claim marks name is filled once, not once per mark
 	for (const L of R.links) {
 		const P = R.pages[L.page];
@@ -1681,12 +1914,15 @@ async function markGiven(x) {   // a sentence that states given numbers, off the
 function drawStudyPanel() {
 	const d = S.study.data, checks = studyChecks();
 	const tab = (id, label) => el("button", { class: "ptab" + (R.tab === id ? " on" : ""), onclick: () => { R.tab = id; drawStudyPanel(); } }, label);
+	// with a Review tab there are five: the others show their count only while open, so the row fits
+	const counted = (id, name, n) => tab(id, S.study.review && R.tab !== id ? name : `${name} · ${n}`);
 	let body;
 	if (R.tab === "facts") body = Object.keys(d.facts).length
 		? [el("input", { type: "search", class: "pfind", placeholder: "Filter by name or value", "aria-label": "Filter facts", value: R.fq || "", oninput: (e) => filterFacts(e.target.value) }),
 			...factOrder().map((name) => { const c = factCard(name); c.hidden = !factMatch(name, R.fq); return c; })]
 		: el("p", { class: "empty" }, "No facts yet: a number from the study is \\fact{name}, computed in step3_outputs/facts.py.");
 	else if (R.tab === "edits" && S.study.edits) body = editsPanel();
+	else if (R.tab === "review" && S.study.review) body = reviewPanel();
 	else if (R.tab === "claims") body = d.claims.length ? d.claims.map(claimUseCard) : el("p", { class: "empty" }, "No claims yet: a sentence that rests on a passage of a paper carries \\claim{Key/id}.");
 	else {
 		const item = (p) => el("li", { class: p.ref ? "go" : "", onclick: p.ref ? () => pick("claim", p.ref, true) : null }, p.text);
@@ -1709,10 +1945,12 @@ function drawStudyPanel() {
 				el("ul", { class: "loose" }, ...d.unclaimed.map((x) => el("li", {}, ghLine(`${x.file}:${x.line}`), " ", el("b", {}, x.keys.join(", ")), " ",
 					el("span", { class: "go", title: "Find it in the draft", onclick: () => findSentence(x.sentence) }, texText(x.sentence)))))] : null);
 	}
-	fillPanel(el("div", { class: "ptabs" }, tab("facts", `Facts · ${Object.keys(d.facts).length}`), tab("claims", `Claims · ${d.claims.length}`),
+	const rvTab = S.study.review ? el("button", { class: "ptab" + (R.tab === "review" ? " on" : ""), onclick: () => goReview(reviewItem()?.id) }, `Review · ${openCount()}`) : null;
+	fillPanel(el("div", { class: "ptabs" }, counted("facts", "Facts", Object.keys(d.facts).length), counted("claims", "Claims", d.claims.length),
 		tab("checks", checks.problems.length ? `Checks · ${checks.problems.length} ✗` : "Checks ✓"),
-		S.study.edits ? tab("edits", `Edits · ${S.study.edits.edits.length}`) : null, el("span", { class: "grow" }),
+		S.study.edits ? counted("edits", "Edits", S.study.edits.edits.length) : null, rvTab, el("span", { class: "grow" }),
 		small() ? btn("close", "Close", () => togglePanel(false)) : null), body);
+	drawReviewMarks();
 }
 
 // ---- live: what others change, seen without reloading ---------------------------------------
@@ -1775,11 +2013,17 @@ async function followStudy() {
 		st.bySlug = Object.fromEntries(Object.entries(st.data.facts).map(([name, f]) => [f.slug, name]));
 		if (R?.study) drawStudyPanel();
 	}
+	if (files && (files.includes("*") || files.includes(reviewFile("items")) || files.includes(reviewFile("decisions")))) {
+		await loadReview().catch((e) => toast(e.message, 8000));   // follow() is quiet about a missed beat; a bad file is not one
+		if (R?.study) { await placeReview(); drawStudyPanel(); drawLinks(); }
+	}
 	const drafts = await moved(st.drafts);
 	if (drafts && (drafts.includes("*") || drafts.includes(st.data.draft)) && R?.study && R === S.studyR) {   // a new draft: open it where the reader was
 		const y = scrollY;
+		st.keep = { tab: R.tab, panel: R.panel };
 		S.studyR = null;
 		await studyView(null, null);
+		st.keep = null;
 		scrollTo(0, y);
 		toast("The draft was rebuilt");
 	}
@@ -1813,8 +2057,10 @@ async function route() {
 async function start() {
 	auth.takeFromFragment();
 	if (params.get("repo")) store.set("ps.repo", params.get("repo"));
-	if (params.has("demo")) S.src = new StaticSource(CFG.demo || "demo/");
-	else {
+	if (params.has("demo")) {
+		S.src = new StaticSource(CFG.demo || "demo/");
+		if (params.get("study")) S.study = { repo: "demo", src: S.src, drafts: S.src };   // ?demo&study=demo: the demo manuscript
+	} else {
 		if (!auth.token) return signinView();
 		S.src = new GitHubSource(store.get("ps.repo") || CFG.repo, CFG.branch);
 		const study = params.get("study");
