@@ -37,7 +37,7 @@ def item(i, page, quote, y, kind="suggestion", **extra):
 
 
 def items():
-    long = " ".join(f"w{i}" for i in range(1, 16))   # 15 words: over the 13 a segment keeps whole
+    long = " ".join(f"w{i}" for i in range(1, 16))   # 15 words each side of the change
     full = [["", long + " "], ["del", "old"], ["ins", "new"], ["", " " + long]]
     return [
         item("s-1", 1, "design a reaches 292 kcpsmbq in the first set", 0.45, change=full, full=full),
@@ -179,15 +179,10 @@ def test_the_count_and_the_card(page, gh):
     text = card(page).inner_text()
     assert "Robin Vale · 15 Dec · Introduction" in text and "suggestion" in text
     before, after = page.locator("#panel .rv-box").nth(0), page.locator("#panel .rv-box").nth(1)
-    # 6 words each side of the change, the rest "…"
-    assert before.inner_text().strip() == "… w10 w11 w12 w13 w14 w15 old w1 w2 w3 w4 w5 w6 …"
-    assert after.inner_text().strip() == "… w10 w11 w12 w13 w14 w15 new w1 w2 w3 w4 w5 w6 …"
+    words = " ".join(f"w{i}" for i in range(1, 16))
+    assert before.inner_text().strip() == f"{words} old {words}"
+    assert after.inner_text().strip() == f"{words} new {words}"
     assert before.locator(".rv-del").inner_text() == "old" and after.locator(".rv-ins").inner_text() == "new"
-    before.click()
-    whole = page.locator("#panel .rv-full")
-    assert "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 old w1" in whole.inner_text()
-    whole.click()
-    assert page.locator("#panel .rv-full").count() == 0
     jump(page, 2)
     text = card(page).inner_text()
     assert "Cite more than our own work." in text and "Cite Maas 2009." in text and "comment" in text
@@ -278,19 +273,88 @@ def test_read_only_shows_no_buttons(browser, gh):
     assert "Done on 20 Dec" in card(page).inner_text()
 
 
-def test_a_redraw_keeps_the_item_the_sentence_and_the_comment(page, gh):
+def test_a_redraw_keeps_the_item_the_scroll_and_the_comment(page, gh):
+    make_long(page, gh)
     open_review(page)
     jump(page, 2)
     button(page, "Comment").click()
-    page.locator("#panel textarea").fill("half a thought")
-    page.locator("#panel .rv-box").first.click()
-    assert page.locator("#panel .rv-full").count() == 1
+    page.locator("#panel textarea[aria-label='Your comment']").fill("half a thought")
+    y = scroll_mid(page, 150)
     page.wait_for_timeout(9000)   # the first poll records where the branch is
     gh.their_study_edit(STUDY, DECISIONS, lambda d: d.update({"s-1": {**OLD, "action": "approve"}}))
     page.wait_for_function("() => [...document.querySelectorAll('#panel .ptab')].some(t => t.textContent === 'Review · 3')", timeout=25000)
     assert page.locator("#panel .rv-of").inner_text() == "3 of 5"
-    assert page.locator("#panel .rv-full").count() == 1
+    assert mid_y(page) == y
     assert page.locator("#panel textarea").input_value() == "half a thought"
+    assert not page.errors
+
+
+WORDS = " ".join(f"v{i}" for i in range(1, 121))
+
+
+def make_long(page, gh):
+    """s-1 and c-3 get text far longer than the panel, with a LaTeX run that has no space to break at."""
+    its = items()
+    latex = "$" + "\\mathrm{x}" * 40 + "$"
+    full = [["", WORDS + " "], ["del", "old"], ["ins", "new"], ["", " " + WORDS + " " + latex]]
+    its[0] = item("s-1", 1, "design a reaches 292 kcpsmbq in the first set", 0.45, change=full, full=full)
+    its[2] = item("c-3", 1, "light spreads before it is detected", 0.55, "comment",
+                  messages=[{"by": "Robin Vale", "text": WORDS}], draft={"kind": "reply", "reply": WORDS})
+    (gh.repos[STUDY]["main"] / ITEMS).write_text(json.dumps({"paper": "paper", "built": "2026-12-20", "items": its}))
+    page.reload()
+
+
+def mid_y(page):
+    return page.locator("#panel .rv-mid").evaluate("e => e.scrollTop")
+
+
+def scroll_mid(page, y):
+    page.locator("#panel .rv-mid").evaluate("(e, y) => new Promise(r => { e.scrollTop = y; requestAnimationFrame(() => requestAnimationFrame(r)); })", y)
+    assert mid_y(page) == y
+    return y
+
+
+def test_a_long_item_shows_all_its_text(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    latex = "$" + "\\mathrm{x}" * 40 + "$"
+    for k, wanted in ((0, [f"{WORDS} old {WORDS} {latex}", f"{WORDS} new {WORDS} {latex}", "Tap to reply to Robin"]), (2, [f"Robin Vale {WORDS}", "far face", WORDS])):
+        jump(page, k)
+        boxes = page.locator("#panel .rv-box")
+        assert [t.strip() for t in boxes.all_inner_texts()] == wanted
+        assert boxes.evaluate_all("e => e.every(b => b.scrollHeight === b.clientHeight && b.scrollWidth <= b.clientWidth)"), "no box clips"
+        assert page.locator("#panel .rv-mid").evaluate("e => e.scrollWidth <= e.clientWidth"), "nothing scrolls sideways"
+    assert not page.errors
+
+
+def test_the_middle_scrolls_under_fixed_buttons(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 0)
+    mid = page.locator("#panel .rv-mid")
+    assert mid.evaluate("e => e.scrollHeight > e.clientHeight + 100")
+    before = button(page, "Approve").bounding_box()
+    scroll_mid(page, mid.evaluate("e => e.scrollHeight - e.clientHeight"))
+    after = button(page, "Approve").bounding_box()
+    assert after == before and after["y"] >= 0 and after["y"] + after["height"] <= 844
+    nav = page.locator("#panel .rv-nav").bounding_box()
+    assert nav["y"] + nav["height"] <= 844.5
+    jump(page, 2)
+    assert mid_y(page) == 0, "a new item starts at the top"
+    jump(page, 0)
+    assert mid_y(page) == 0
+
+
+def test_a_tap_edits_after_scrolling(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 0)
+    mid = page.locator("#panel .rv-mid")
+    scroll_mid(page, mid.evaluate("e => e.scrollHeight - e.clientHeight"))
+    tap(page, "Edit the text")   # tapped near its end
+    box, area = page.locator("#panel .rv-write textarea").bounding_box(), mid.bounding_box()
+    assert box["y"] < area["y"] + area["height"] and box["y"] + box["height"] > area["y"], "the box to type in is in view"
+    assert page.locator("#panel .rv-write textarea").input_value().startswith("v1 v2 ")
     assert not page.errors
 
 

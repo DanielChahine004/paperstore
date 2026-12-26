@@ -850,6 +850,8 @@ function fillPanel(tabs, body) {
 	panel.dataset.tab = R.tab;
 	panel.replaceChildren(el("div", { class: "grip", onclick: () => panel.classList.toggle("tall") }), tabs, pbody);
 	pbody.scrollTop = y;
+	const mid = $(".rv-mid", pbody);
+	if (mid) mid.scrollTop = S.study.rv.midY;   // the Review tab scrolls inside its card
 	const to = held && (held.find ? $(".pfind", pbody) : held.el.isConnected ? held.el : null);
 	if (to) { to.focus({ preventScroll: true }); to.setSelectionRange(held.a, held.b); }
 }
@@ -1104,7 +1106,7 @@ async function loadStudy() {
 		try { st.edits = JSON.parse(et); } catch (e) { throw new Error(`report/edits-${st.paper}.json could not be read (${e.message})`); }
 		if (!Array.isArray(st.edits.edits)) throw new Error(`report/edits-${st.paper}.json has no "edits" list`);
 	}
-	st.rv = { cur: null, full: false, fullY: 0, drafts: new Map(), saving: false };   // the Review tab's place, kept across redraws and a rebuilt draft
+	st.rv = { cur: null, midY: 0, drafts: new Map(), saving: false };   // the Review tab's place, kept across redraws and a rebuilt draft
 	await loadReview();
 }
 
@@ -1559,7 +1561,7 @@ function drawReviewMarks() {
 
 function goReview(id) {   // an item: its card in the panel, its place in the draft above the sheet
 	const st = S.study;
-	if (st.rv.cur !== id) Object.assign(st.rv, { cur: id, full: false, fullY: 0 });
+	if (st.rv.cur !== id) Object.assign(st.rv, { cur: id, midY: 0 });
 	R.tab = "review";
 	if (!R.panel) togglePanel(true);
 	drawStudyPanel();
@@ -1592,18 +1594,8 @@ async function decide(x, action, note, own) {   // own: { after?, reply? } of an
 	if (R?.study) { drawStudyPanel(); drawReviewMarks(); }
 }
 
-// Before and After keep 6 words either side of each change (as study-kit's review page does)
-function tight(f, N = 6) {
-	return f.map(([k, x], i) => {
-		if (k) return [k, x];
-		const w = x.split(/(\s+)/);
-		if (w.filter((y) => y.trim()).length <= 2 * N + 1) return ["", x];
-		const head = w.join("").match(new RegExp("^(\\s*\\S+){" + N + "}\\s*"))[0], tail = w.join("").match(new RegExp("(\\s*\\S+){" + N + "}\\s*$"))[0];
-		return ["", i === 0 ? "…" + tail : i === f.length - 1 ? head + "…" : head + " … " + tail];
-	});
-}
 const sideOf = (segs, drop) => segs.filter(([k]) => k !== drop).map(([k, t]) => (k ? el("span", { class: "rv-" + k }, t) : t));   // Before drops the insertions, After the deletions
-const beforeAfter = (segs, whole) => { const f = whole ? segs : tight(segs); return [["Before", sideOf(f, "ins")], ["After", sideOf(f, "del")]]; };
+const beforeAfter = (segs) => [["Before", sideOf(segs, "ins")], ["After", sideOf(segs, "del")]];
 // The author's own wording set against Before, word by word: [kind, text] segments like a suggestion's (longest common run of words)
 function wordDiff(a, b) {
 	const A = a.split(/(\s+)/).filter(Boolean), B = b.split(/(\s+)/).filter(Boolean), n = A.length, m = B.length;
@@ -1627,11 +1619,11 @@ function targets(x) {   // what the author may write by hand: after, the text a 
 }
 const ownOf = (d) => (d?.action !== "edit" ? null   // an edit saved before both could be written held { of, text }
 	: { after: d.after ?? (d.of === "after" ? d.text : null), reply: d.reply ?? (d.of === "reply" ? d.text : null) });
-function reviewParts(x, whole, own, ask) {   // [label, content, key] of each box of an item's card; key ("after" | "reply") marks a box the author may write in
+function reviewParts(x, own, ask) {   // [label, content, key] of each box of an item's card; key ("after" | "reply") marks a box the author may write in
 	// own: the author's edit, shown in place of what it rewords; ask: also an empty box for a reply not yet written
 	const mine = (segs) => {   // Before and After of the text on offer, or Before and the author's version marked against it
-		if (own?.after == null) { const [b, a] = beforeAfter(segs, whole); return [b, [...a, "after"]]; }
-		const [b, a] = beforeAfter(wordDiff(beforeOf(segs), own.after), whole);
+		if (own?.after == null) { const [b, a] = beforeAfter(segs); return [b, [...a, "after"]]; }
+		const [b, a] = beforeAfter(wordDiff(beforeOf(segs), own.after));
 		return [b, ["Your version", a[1], "after"]];
 	};
 	const reply = (label, text) => (own?.reply != null ? [["Your reply", own.reply, "reply"]] : text ? [[label, text, "reply"]] : ask ? [["Your reply", "", "reply"]] : []);
@@ -1647,17 +1639,16 @@ function reviewParts(x, whole, own, ask) {   // [label, content, key] of each bo
 
 const day = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s || ""); return m ? `${+m[3]} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[m[2] - 1]}` : s || ""; };
 const SAID = { approve: "Approved", decline: "Declined", comment: "Comment", edit: "Your version kept" };
-const cutWatch = new ResizeObserver((es) => es.forEach(({ target: t }) => t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2)));
 
 function reviewPanel() {
 	const st = S.study, items = st.review;
 	if (!items.length) return el("p", { class: "empty" }, "No suggestion or comment is open.");
 	const x = reviewItem(), k = items.indexOf(x), d = st.decisions[x.id];
+	if (st.rv.cur !== x.id) st.rv.midY = 0;
 	st.rv.cur = x.id;
 	const lost = R.rvFound ? items.filter((y) => y.page != null && !R.rvFound.has(y.id)).length : 0;
 	const where = x.page == null ? "Not in the PDF (commented out or removed)" : R.rvFound && !R.rvFound.has(x.id) ? `Not found on this draft's page ${x.page}`
 		: x.near ? "Not in the PDF; it sat just above the mark" : "";
-	const open = (full) => { st.rv.full = full; st.rv.fullY = 0; drawStudyPanel(); };
 	const own = ownOf(d), can = targets(x), who = (x.by || "them").split(" ")[0];
 	const draft = st.rv.drafts.get(x.id), busy = st.rv.saving || null, writes = st.canEdit && !d?.done && !(draft && !draft.edit);
 	const edit = (key) => {   // a tap on the After box or the reply box: that box becomes the place to type, starting from what it shows
@@ -1665,26 +1656,20 @@ function reviewPanel() {
 		const e = draft?.edit ? draft : { edit: true, after: can.after == null ? null : box("Your version of the text", own?.after ?? can.after), reply: box("Your reply", own?.reply ?? can.reply) };
 		e.which = key;
 		st.rv.drafts.set(x.id, e);
-		st.rv.full = false;
 		drawStudyPanel();
 		e[key].focus();
 	};
-	const part = ([label, content, key], whole) => {
+	const part = ([label, content, key]) => {
 		const mine = writes && key, e = draft?.edit ? draft : null;
 		if (mine && e?.which === key) return el("div", { class: "rv-part rv-write" }, el("p", { class: "rv-lbl" }, key === "after" ? "Your version" : `Your reply to ${who}`), e[key]);
 		const typed = mine && e ? e[key].value : null;   // the other box keeps what was typed in it
 		const shown = typed != null ? typed : content, empty = mine && key === "reply" && !(typed != null ? typed.trim() : content);
 		const gone = key === "after" && !(typed != null ? typed : own?.after != null ? own.after : can.after ?? " ").trim();   // a deletion leaves nothing: say so, not an empty box
 		const box = el("div", { class: "rv-box" + (mine ? " rv-can" : "") + (empty || gone ? " rv-none" : ""), role: mine ? "button" : null, "aria-label": mine ? (key === "after" ? "Edit the text" : "Write a reply") : null,
-			onclick: mine ? (ev) => { ev.stopPropagation(); edit(key); } : whole ? null : () => open(true) }, empty ? `Tap to reply to ${who}` : gone ? "Nothing: the text is removed" : shown);
-		if (!whole) cutWatch.observe(box);
+			onclick: mine ? () => edit(key) : null }, empty ? `Tap to reply to ${who}` : gone ? "Nothing: the text is removed" : shown);
 		return el("div", { class: "rv-part" }, el("p", { class: "rv-lbl" }, mine && !empty ? `${label} · tap to edit` : label), box);
 	};
-	cutWatch.disconnect();
-	const mid = st.rv.full
-		? el("div", { class: "rv-mid rv-full", title: "Tap to close", onclick: () => { if (!String(getSelection())) open(false); }, onscroll: (e) => (st.rv.fullY = e.target.scrollTop) },
-			el("p", { class: "rv-lbl rv-close" }, "Whole sentence · tap to close"), reviewParts(x, true, own, writes).map((p) => part(p, true)))
-		: el("div", { class: "rv-mid" }, reviewParts(x, false, own, writes).map((p) => part(p, false)));
+	const mid = el("div", { class: "rv-mid", onscroll: (e) => (st.rv.midY = e.target.scrollTop) }, reviewParts(x, own, writes).map(part));
 
 	const state = d ? `${SAID[d.action] || d.action}${d.note ? `: ${d.note}` : ""}` : "";
 	const act = (label, cls, onclick, extra = {}) => el("button", { class: "btn " + cls, disabled: busy, onclick, ...extra }, label);
@@ -1725,7 +1710,6 @@ function reviewPanel() {
 	const nav = el("div", { class: "rv-nav" }, step(-1, "‹", "Previous item"),
 		el("div", { class: "rv-dots" }, items.map((y, i) => el("button", { class: `rv-dot ${st.decisions[y.id]?.action || ""}${y === x ? " cur" : ""}`, "aria-label": `Item ${i + 1}: ${y.title}`, onclick: () => goReview(y.id) }))),
 		el("span", { class: "rv-of" }, `${k + 1} of ${items.length}`), step(1, "›", "Next item"));
-	if (st.rv.full) requestAnimationFrame(() => (mid.scrollTop = st.rv.fullY));
 	return el("div", { class: "rv", style: `--ed:${reviewHue(x.by)}` },
 		lost ? el("p", { class: "rv-warn" }, `${lost} item${lost === 1 ? "" : "s"} not found on this draft`) : null,
 		el("div", { class: "rv-hd" }, el("span", {}, el("b", {}, x.by || "Someone"), [day(x.date), x.section].filter(Boolean).map((t) => ` · ${t}`)), el("span", {}, x.kind)),
