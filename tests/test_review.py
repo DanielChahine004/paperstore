@@ -304,7 +304,7 @@ def test_the_buttons_stay_on_screen(browser, gh, width, height):
     panel = page.locator("#panel").bounding_box()
     for k in range(3):
         jump(page, k)
-        for el in (button(page, "Approve"), button(page, "Comment"), button(page, "Edit"), page.locator("#panel .rv-of"), page.locator("#panel .rv-dot").last):
+        for el in (button(page, "Approve"), button(page, "Comment"), page.locator("#panel .rv-of"), page.locator("#panel .rv-dot").last):
             box = el.bounding_box()
             assert box["y"] >= panel["y"] and box["y"] + box["height"] <= height + 0.5 and box["x"] + box["width"] <= width + 0.5
     assert page.locator("#panel .ptabs").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), "the tab row does not overflow"
@@ -322,14 +322,16 @@ def test_the_demo_shows_the_tab(browser, gh):
     assert not page.errors
 
 
-def pick(page, name):
-    page.locator("#panel .rv-pick", has_text=name).click()
+def tap(page, name):
+    """Tap the box the author may write in: "Edit the text" or "Write a reply"."""
+    page.locator(f"#panel .rv-box[aria-label='{name}']").click()
 
 
-def test_an_edit_keeps_the_authors_own_wording(page, gh):
+def test_a_tap_on_the_text_edits_it_in_place(page, gh):
     open_review(page)
     jump(page, 1)
-    button(page, "Edit").click()
+    assert button(page, "Edit").count() == 0, "no button stands in for the box"
+    tap(page, "Edit the text")
     box = page.locator("#panel .rv-write textarea")
     assert box.input_value() == "The crystal is read out by a dense array of small sensors.", "starts from the text on offer"
     button(page, "Save").click()
@@ -344,22 +346,23 @@ def test_an_edit_keeps_the_authors_own_wording(page, gh):
     text = card(page).inner_text()
     assert "YOUR VERSION" in text.upper() and "fine array" in text and "Your version kept" in text
     assert page.locator("#panel .rv-dot.edit").count() == 1
-    button(page, "Edit").click()
+    tap(page, "Edit the text")
     assert "fine array" in page.locator("#panel .rv-write textarea").input_value(), "an edit starts again from the last one"
     assert not page.errors
 
 
-def test_the_author_chooses_the_text_or_the_reply(page, gh):
+def test_the_text_and_the_reply_are_each_edited_by_a_tap(page, gh):
     open_review(page)
     jump(page, 1)
-    button(page, "Edit").click()
+    tap(page, "Edit the text")
     box = page.locator("#panel .rv-write textarea")
     box.fill("The crystal is read out by a fine array of small sensors.")
-    pick(page, "Reply to Robin")
-    assert box.input_value() == "", "a suggestion has no drafted reply"
+    tap(page, "Write a reply")
+    assert box.count() == 1 and box.input_value() == "", "one box is typed in at a time; a suggestion has no drafted reply"
+    assert "fine array" in card(page).inner_text(), "the other box keeps what was typed"
     box.fill("Fine is closer than dense.")
-    pick(page, "Suggested text")
-    assert "fine array" in box.input_value(), "switching keeps what was typed"
+    tap(page, "Edit the text")
+    assert "fine array" in box.input_value() and "Fine is closer than dense." in card(page).inner_text()
     button(page, "Save").click()
     wait_commits(page, gh, 1)
     d = decisions(gh)["s-2"]
@@ -373,8 +376,7 @@ def test_the_author_chooses_the_text_or_the_reply(page, gh):
 def test_a_reply_alone_leaves_the_suggested_text(page, gh):
     open_review(page)
     jump(page, 1)
-    button(page, "Edit").click()
-    pick(page, "Reply to Robin")
+    tap(page, "Write a reply")
     page.locator("#panel .rv-write textarea").fill("Agreed, thanks.")
     button(page, "Save").click()
     wait_commits(page, gh, 1)
@@ -383,12 +385,29 @@ def test_a_reply_alone_leaves_the_suggested_text(page, gh):
     assert not page.errors
 
 
+def test_cancel_drops_what_was_typed(page, gh):
+    open_review(page)
+    jump(page, 1)
+    tap(page, "Edit the text")
+    page.locator("#panel .rv-write textarea").fill("Something else.")
+    button(page, "Cancel").click()
+    assert "Something else." not in card(page).inner_text() and button(page, "Approve").count() == 1
+    assert not gh.commits and not page.errors
+
+
 def test_an_item_with_no_text_takes_a_reply_only(page, gh):
     open_review(page)
     jump(page, 2)   # a comment whose draft is a plan
-    button(page, "Edit").click()
-    assert page.locator("#panel .rv-pick", has_text="Suggested text").is_disabled()
-    assert page.locator("#panel .rv-pick.on").inner_text() == "Reply to Robin"
+    assert page.locator("#panel .rv-box[aria-label='Edit the text']").count() == 0
+    tap(page, "Write a reply")
+    assert page.locator("#panel .rv-write textarea").count() == 1
+    assert not page.errors
+
+
+def test_a_done_or_read_only_item_has_no_box_to_write_in(page, gh):
+    open_review(page)
+    jump(page, 3)   # done
+    assert page.locator("#panel .rv-can").count() == 0
     assert not page.errors
 
 

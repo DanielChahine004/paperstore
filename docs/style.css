@@ -354,11 +354,10 @@ button.toc:hover { background: var(--sunk); }
 .rv-acts .rv-ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .rv-acts .rv-ok:hover { background: var(--ok); color: #fff; filter: brightness(1.08); }
 .rv-write textarea { display: block; resize: none; font-size: 16px; }
-.rv-seg { display: flex; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.rv-pick { flex: 1; padding: 7px 4px; font-size: 13.5px; font-weight: 550; color: var(--muted); }
-.rv-pick + .rv-pick { border-left: 1px solid var(--line); }
-.rv-pick.on { background: var(--accent); color: #fff; }
-.rv-pick:disabled { opacity: .4; cursor: default; }
+.rv-box.rv-can { cursor: text; border-style: dashed; }
+.rv-box.rv-can.cut::after { content: "Tap to edit"; }
+.rv-box.rv-none { color: var(--muted); min-height: 0; }
+.rv-part.rv-write { flex: none; }
 .rv-nav { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .rv-step { font-size: 18px; padding: 0 6px; }
 .rv-step:disabled { opacity: .3; cursor: default; }
