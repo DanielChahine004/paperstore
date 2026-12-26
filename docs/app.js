@@ -1654,8 +1654,9 @@ function reviewPanel() {
 		if (mine && e?.which === key) return el("div", { class: "rv-part rv-write" }, el("p", { class: "rv-lbl" }, key === "after" ? "Your version" : `Your reply to ${who}`), e[key]);
 		const typed = mine && e ? e[key].value : null;   // the other box keeps what was typed in it
 		const shown = typed != null ? typed : content, empty = mine && key === "reply" && !(typed != null ? typed.trim() : content);
-		const box = el("div", { class: "rv-box" + (mine ? " rv-can" : "") + (empty ? " rv-none" : ""), role: mine ? "button" : null, "aria-label": mine ? (key === "after" ? "Edit the text" : "Write a reply") : null,
-			onclick: mine ? (ev) => { ev.stopPropagation(); edit(key); } : whole ? null : () => open(true) }, empty ? `Tap to reply to ${who}` : shown);
+		const gone = key === "after" && !(typed != null ? typed : own?.after != null ? own.after : can.after ?? " ").trim();   // a deletion leaves nothing: say so, not an empty box
+		const box = el("div", { class: "rv-box" + (mine ? " rv-can" : "") + (empty || gone ? " rv-none" : ""), role: mine ? "button" : null, "aria-label": mine ? (key === "after" ? "Edit the text" : "Write a reply") : null,
+			onclick: mine ? (ev) => { ev.stopPropagation(); edit(key); } : whole ? null : () => open(true) }, empty ? `Tap to reply to ${who}` : gone ? "Nothing: the text is removed" : shown);
 		if (!whole) cutWatch.observe(box);
 		return el("div", { class: "rv-part" }, el("p", { class: "rv-lbl" }, mine && !empty ? `${label} · tap to edit` : label), box);
 	};
@@ -1674,7 +1675,7 @@ function reviewPanel() {
 		act("Cancel", "", () => { st.rv.drafts.delete(x.id); drawStudyPanel(); }),
 		act(busy ? "Saving…" : "Save", "primary", () => {
 			const after = draft.after?.value.trim(), reply = draft.reply.value.trim(), kept = {};
-			if (draft.after && !after) { toast("Empty text: tap Decline instead"); return; }
+			if (draft.after && !after && can.after.trim()) { toast("Empty text: tap Decline instead"); return; }   // a text on offer that is itself empty (a deletion) may stay empty
 			if (draft.after && after !== can.after.trim()) kept.after = after;
 			if (reply && reply !== can.reply.trim()) kept.reply = reply;
 			if (!Object.keys(kept).length) { toast("Nothing changed: tap Approve instead"); return; }

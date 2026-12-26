@@ -418,3 +418,22 @@ def test_an_edit_saved_in_the_first_form_still_shows(page, gh):
     jump(page, 1)
     assert "An older wording." in card(page).inner_text()
     assert not page.errors
+
+
+def test_a_reply_saves_where_the_text_on_offer_is_empty(page, gh):
+    """A fix that only deletes a sentence leaves nothing after it: that is no reason to refuse the reply."""
+    its = items()
+    its[2] = item("c-3", 1, "light spreads before it is detected", 0.55, "comment",
+                  draft={"kind": "fix", "full": [["del", "Light spreads before it is detected at the far face."]], "reply": ""})
+    (gh.repos[STUDY]["main"] / ITEMS).write_text(json.dumps({"paper": "paper", "built": "2026-12-20", "items": its}))
+    page.reload()
+    open_review(page)
+    jump(page, 2)
+    assert "nothing: the text is removed" in card(page).inner_text().lower()
+    tap(page, "Write a reply")
+    page.locator("#panel .rv-write textarea").fill("Agreed, removal is right.")
+    button(page, "Save").click()
+    wait_commits(page, gh, 1)
+    d = decisions(gh)["c-3"]
+    assert d["reply"] == "Agreed, removal is right." and "after" not in d
+    assert not page.errors
