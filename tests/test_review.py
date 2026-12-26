@@ -437,3 +437,18 @@ def test_a_reply_saves_where_the_text_on_offer_is_empty(page, gh):
     d = decisions(gh)["c-3"]
     assert d["reply"] == "Agreed, removal is right." and "after" not in d
     assert not page.errors
+
+
+def test_the_authors_version_keeps_its_marks_against_before(page, gh):
+    """After an edit is saved, the card still shows what left Before and what the author's version adds."""
+    (gh.repos[STUDY]["main"] / DECISIONS).write_text(json.dumps({"s-2": {"action": "edit", "note": "", "after": "The crystal is read out by a fine array of small detectors.", "at": OLD["at"], "by": "tester"}}))
+    page.reload()
+    open_review(page)
+    jump(page, 1)
+    parts = page.locator("#panel .rv-part")
+    before, mine = parts.nth(0), parts.nth(1)
+    assert "YOUR VERSION" in mine.inner_text().upper()
+    assert mine.locator(".rv-ins").all_inner_texts() == ["fine", "detectors."], "added against Before, word by word"
+    assert before.locator(".rv-del").all_inner_texts() == ["large", "sensors."], "what the author's version drops, not what the supervisor's did"
+    assert mine.locator(".rv-del").count() == 0 and before.locator(".rv-ins").count() == 0
+    assert not page.errors

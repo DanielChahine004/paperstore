@@ -1604,6 +1604,22 @@ function tight(f, N = 6) {
 }
 const sideOf = (segs, drop) => segs.filter(([k]) => k !== drop).map(([k, t]) => (k ? el("span", { class: "rv-" + k }, t) : t));   // Before drops the insertions, After the deletions
 const beforeAfter = (segs, whole) => { const f = whole ? segs : tight(segs); return [["Before", sideOf(f, "ins")], ["After", sideOf(f, "del")]]; };
+// The author's own wording set against Before, word by word: [kind, text] segments like a suggestion's (longest common run of words)
+function wordDiff(a, b) {
+	const A = a.split(/(\s+)/).filter(Boolean), B = b.split(/(\s+)/).filter(Boolean), n = A.length, m = B.length;
+	const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+	for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+	const out = [], put = (k, t) => { const last = out[out.length - 1]; if (last && last[0] === k) last[1] += t; else out.push([k, t]); };
+	let i = 0, j = 0;
+	while (i < n || j < m) {
+		if (i < n && j < m && A[i] === B[j]) { put("", A[i]); i++; j++; }
+		else if (j < m && (i === n || L[i][j + 1] >= L[i + 1][j])) put("ins", B[j++]);
+		else put("del", A[i++]);
+	}
+	// a space between two changed words is not a change worth its own mark: it stays plain
+	return out.map(([k, t]) => (k && !t.trim() ? ["", k === "del" ? "" : t] : [k, t])).filter(([, t]) => t);
+}
+const beforeOf = (segs) => segs.filter(([k]) => k !== "ins").map(([, t]) => t).join("");
 const afterOf = (segs) => segs.filter(([k]) => k !== "del").map(([, t]) => t).join("");
 function targets(x) {   // what the author may write by hand: after, the text a suggestion or a drafted fix leaves (null: none); reply, starting from a drafted one
 	const d = x.draft;
@@ -1613,13 +1629,17 @@ const ownOf = (d) => (d?.action !== "edit" ? null   // an edit saved before both
 	: { after: d.after ?? (d.of === "after" ? d.text : null), reply: d.reply ?? (d.of === "reply" ? d.text : null) });
 function reviewParts(x, whole, own, ask) {   // [label, content, key] of each box of an item's card; key ("after" | "reply") marks a box the author may write in
 	// own: the author's edit, shown in place of what it rewords; ask: also an empty box for a reply not yet written
-	const mine = ([before, after]) => [before, own?.after != null ? ["Your version", own.after, "after"] : [...after, "after"]];
+	const mine = (segs) => {   // Before and After of the text on offer, or Before and the author's version marked against it
+		if (own?.after == null) { const [b, a] = beforeAfter(segs, whole); return [b, [...a, "after"]]; }
+		const [b, a] = beforeAfter(wordDiff(beforeOf(segs), own.after), whole);
+		return [b, ["Your version", a[1], "after"]];
+	};
 	const reply = (label, text) => (own?.reply != null ? [["Your reply", own.reply, "reply"]] : text ? [[label, text, "reply"]] : ask ? [["Your reply", "", "reply"]] : []);
-	if (x.kind === "suggestion") return [...mine(beforeAfter(x.full, whole)), ...reply()];
+	if (x.kind === "suggestion") return [...mine(x.full), ...reply()];
 	const d = x.draft, out = [["Comment", x.messages.map((m) => el("p", {}, el("b", {}, m.by + " "), m.text))]];
 	if (x.anchor && d?.kind !== "fix") out.push(["On the text", x.anchor]);   // a fix's Before already shows it
 	if (!d) out.push(...(own?.reply != null || ask ? reply() : [["Drafted answer", "None yet."]]));
-	else if (d.kind === "fix") out.push(...mine(beforeAfter(d.full, whole)), ...reply("Reply to post, then resolve", d.reply));
+	else if (d.kind === "fix") out.push(...mine(d.full), ...reply("Reply to post, then resolve", d.reply));
 	else if (d.kind === "structural") out.push(["Plan", el("ol", {}, (d.plan || []).map((p) => el("li", {}, p)))], ...reply());
 	else out.push(...reply(d.resolve === false ? "Reply to post" : "Reply to post, then resolve", d.reply));
 	return out;
