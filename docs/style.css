@@ -363,6 +363,7 @@ button.toc:hover { background: var(--sunk); }
 .rv-dot.approve::before { background: var(--ok); }
 .rv-dot.decline::before { background: var(--bad); }
 .rv-dot.comment::before { background: var(--accent); }
+.rv-dot.edit::before { background: var(--ok); box-shadow: 0 0 0 1.5px var(--accent); }
 .rv-dot.cur::before { background: var(--ink); width: 7px; height: 7px; }
 .rv-of { white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {

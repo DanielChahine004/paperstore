@@ -304,7 +304,7 @@ def test_the_buttons_stay_on_screen(browser, gh, width, height):
     panel = page.locator("#panel").bounding_box()
     for k in range(3):
         jump(page, k)
-        for el in (button(page, "Approve"), page.locator("#panel .rv-of"), page.locator("#panel .rv-dot").last):
+        for el in (button(page, "Approve"), button(page, "Comment"), button(page, "Edit"), page.locator("#panel .rv-of"), page.locator("#panel .rv-dot").last):
             box = el.bounding_box()
             assert box["y"] >= panel["y"] and box["y"] + box["height"] <= height + 0.5 and box["x"] + box["width"] <= width + 0.5
     assert page.locator("#panel .ptabs").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), "the tab row does not overflow"
@@ -319,4 +319,34 @@ def test_the_demo_shows_the_tab(browser, gh):
     assert "not found on this draft" not in card(page).inner_text()
     button(page, "Approve").click()
     page.wait_for_function("() => document.querySelector('#panel .rv-of').textContent.trim().startsWith('2 of')", timeout=5000)
+    assert not page.errors
+
+
+def test_an_edit_keeps_the_authors_own_wording(page, gh):
+    open_review(page)
+    jump(page, 1)
+    button(page, "Edit").click()
+    box = page.locator("#panel .rv-write textarea")
+    assert box.input_value() == "The crystal is read out by a dense array of small sensors.", "starts from the text on offer"
+    button(page, "Save").click()
+    page.locator("#toast", has_text="Unchanged").wait_for(timeout=5000)
+    box.fill("The crystal is read out by a fine array of small sensors.")
+    button(page, "Save").click()
+    wait_commits(page, gh, 1)
+    d = decisions(gh)["s-2"]
+    assert (d["action"], d["of"], d["text"]) == ("edit", "after", "The crystal is read out by a fine array of small sensors.")
+    assert decisions(gh)["s-4"] == DONE and decisions(gh)["zz-gone"] == OLD
+    jump(page, 1)
+    text = card(page).inner_text()
+    assert "YOUR VERSION" in text.upper() and "fine array" in text and "Your version kept" in text
+    assert page.locator("#panel .rv-dot.edit").count() == 1
+    button(page, "Edit").click()
+    assert "fine array" in page.locator("#panel .rv-write textarea").input_value(), "an edit starts again from the last one"
+    assert not page.errors
+
+
+def test_nothing_to_edit_no_edit(page, gh):
+    open_review(page)
+    jump(page, 2)   # a comment whose draft is a plan
+    assert button(page, "Edit").is_disabled()
     assert not page.errors

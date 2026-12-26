@@ -1458,7 +1458,7 @@ const reviewFile = (kind) => `report/review-${kind}-${S.study.paper}.json`;
 function parseNamed(path, text) {
 	try { return JSON.parse(text); } catch (e) { throw new Error(`${path} could not be read (${e.message})`); }
 }
-function decisionsIn(path, text) {   // {item id: {action, note, at, by, done?}}
+function decisionsIn(path, text) {   // {item id: {action, note, at, by, done?}}; action "edit" adds of ("after" | "reply") and text, the author's own wording
 	const d = parseNamed(path, text);
 	if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error(`${path} is not an object of decisions by item id`);
 	return d;
@@ -1567,7 +1567,7 @@ function goReview(id) {   // an item: its card in the panel, its place in the dr
 	if (P) scrollTo({ top: Math.max(0, P.div.offsetTop + at.lines[0][1] * P.h - (small() ? 80 : innerHeight / 3)), behavior: "smooth" });
 }
 
-async function decide(x, action, note) {
+async function decide(x, action, note, own) {   // own: { of, text } of an edit
 	const st = S.study, path = reviewFile("decisions");
 	st.rv.saving = true;
 	drawStudyPanel();
@@ -1575,7 +1575,7 @@ async function decide(x, action, note) {
 		const body = await st.src.update(path, (old) => {
 			const all = old == null ? {} : decisionsIn(path, old);
 			if (all[x.id]?.done) throw new Error(`this item was done on ${all[x.id].done} and can no longer be changed`);
-			all[x.id] = { action, note, at: new Date().toISOString(), by: S.me };
+			all[x.id] = { action, note, ...(own || {}), at: new Date().toISOString(), by: S.me };
 			return JSON.stringify(all, null, 1) + "\n";
 		}, `${st.paper}: ${action} ${x.id}`);
 		st.decisions = decisionsIn(path, body);
@@ -1604,19 +1604,29 @@ function tight(f, N = 6) {
 }
 const sideOf = (segs, drop) => segs.filter(([k]) => k !== drop).map(([k, t]) => (k ? el("span", { class: "rv-" + k }, t) : t));   // Before drops the insertions, After the deletions
 const beforeAfter = (segs, whole) => { const f = whole ? segs : tight(segs); return [["Before", sideOf(f, "ins")], ["After", sideOf(f, "del")]]; };
-function reviewParts(x, whole) {   // [label, content] of each box of an item's card
-	if (x.kind === "suggestion") return beforeAfter(x.full, whole);
+const afterOf = (segs) => segs.filter(([k]) => k !== "del").map(([, t]) => t).join("");
+function editable(x) {   // what the author may reword by hand: the text a suggestion or a drafted fix leaves, or a drafted reply
+	const d = x.draft;
+	if (x.kind === "suggestion") return { of: "after", text: afterOf(x.full) };
+	if (d?.kind === "fix") return { of: "after", text: afterOf(d.full) };
+	if (d?.kind === "reply" && d.reply) return { of: "reply", text: d.reply };
+	return null;
+}
+function reviewParts(x, whole, own) {   // [label, content] of each box of an item's card; own: the author's edit, shown in place of what it rewords
+	const mine = (parts) => (own?.of === "after" ? [parts[0], ["Your version", own.text]] : parts);
+	if (x.kind === "suggestion") return mine(beforeAfter(x.full, whole));
 	const d = x.draft, out = [["Comment", x.messages.map((m) => el("p", {}, el("b", {}, m.by + " "), m.text))]];
 	if (x.anchor && d?.kind !== "fix") out.push(["On the text", x.anchor]);   // a fix's Before already shows it
 	if (!d) out.push(["Drafted answer", "None yet."]);
-	else if (d.kind === "fix") { out.push(...beforeAfter(d.full, whole)); if (d.reply) out.push(["Reply to post, then resolve", d.reply]); }
+	else if (d.kind === "fix") { out.push(...mine(beforeAfter(d.full, whole))); if (d.reply) out.push(["Reply to post, then resolve", d.reply]); }
 	else if (d.kind === "structural") out.push(["Plan", el("ol", {}, (d.plan || []).map((p) => el("li", {}, p)))]);
+	else if (own?.of === "reply") out.push(["Your reply", own.text]);
 	else out.push([d.resolve === false ? "Reply to post" : "Reply to post, then resolve", d.reply || ""]);
 	return out;
 }
 
 const day = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s || ""); return m ? `${+m[3]} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[m[2] - 1]}` : s || ""; };
-const SAID = { approve: "Approved", decline: "Declined", comment: "Comment" };
+const SAID = { approve: "Approved", decline: "Declined", comment: "Comment", edit: "Your version kept" };
 const cutWatch = new ResizeObserver((es) => es.forEach(({ target: t }) => t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2)));
 
 function reviewPanel() {
@@ -1628,6 +1638,7 @@ function reviewPanel() {
 	const where = x.page == null ? "Not in the PDF (commented out or removed)" : R.rvFound && !R.rvFound.has(x.id) ? `Not found on this draft's page ${x.page}`
 		: x.near ? "Not in the PDF; it sat just above the mark" : "";
 	const open = (full) => { st.rv.full = full; st.rv.fullY = 0; drawStudyPanel(); };
+	const own = d?.action === "edit" ? d : null, can = editable(x);
 	const part = ([label, content], whole) => {
 		const box = el("div", { class: "rv-box", onclick: whole ? null : () => open(true) }, content);
 		if (!whole) cutWatch.observe(box);
@@ -1636,8 +1647,8 @@ function reviewPanel() {
 	cutWatch.disconnect();
 	const mid = st.rv.full
 		? el("div", { class: "rv-mid rv-full", title: "Tap to close", onclick: () => { if (!String(getSelection())) open(false); }, onscroll: (e) => (st.rv.fullY = e.target.scrollTop) },
-			el("p", { class: "rv-lbl rv-close" }, "Whole sentence · tap to close"), reviewParts(x, true).map((p) => part(p, true)))
-		: el("div", { class: "rv-mid" }, reviewParts(x, false).map((p) => part(p, false)));
+			el("p", { class: "rv-lbl rv-close" }, "Whole sentence · tap to close"), reviewParts(x, true, own).map((p) => part(p, true)))
+		: el("div", { class: "rv-mid" }, reviewParts(x, false, own).map((p) => part(p, false)));
 
 	const draft = st.rv.drafts.get(x.id), busy = st.rv.saving || null;
 	const state = d ? `${SAID[d.action] || d.action}${d.note ? `: ${d.note}` : ""}` : "";
@@ -1645,10 +1656,15 @@ function reviewPanel() {
 	let acts;
 	if (d?.done) acts = el("div", { class: "rv-done" }, el("p", { class: "rv-state" }, state), el("p", {}, `Done on ${day(d.done)}`));
 	else if (!st.canEdit) acts = el("p", { class: "rv-state" }, state || "Not decided");
-	else if (draft) acts = el("div", { class: "rv-write" }, draft, el("div", { class: "rv-acts" },
+	else if (draft) acts = el("div", { class: "rv-write" }, draft.dataset.mode === "edit" ? el("p", { class: "rv-lbl" }, can.of === "reply" ? "Your reply" : "Your version of After") : null, draft, el("div", { class: "rv-acts" },
 		act("Cancel", "", () => { st.rv.drafts.delete(x.id); drawStudyPanel(); }),
 		act(busy ? "Saving…" : "Save", "primary", () => {
 			const note = draft.value.trim();
+			if (draft.dataset.mode === "edit") {
+				if (!note) { toast("Empty: tap Decline instead"); draft.focus(); return; }
+				if (note === can.text.trim()) { toast("Unchanged: tap Approve instead"); draft.focus(); return; }
+				return decide(x, "edit", "", { of: can.of, text: note });
+			}
 			if (!note) { toast("A comment needs a note"); draft.focus(); return; }
 			decide(x, "comment", note);
 		})));
@@ -1657,6 +1673,13 @@ function reviewPanel() {
 			// a comment with no drafted answer has nothing to approve
 			act("✓ Approve", "rv-ok", () => decide(x, "approve", ""), x.kind === "comment" && !x.draft ? { disabled: true, title: "No drafted answer to approve yet" } : {}),
 			act("✗ Decline", "", () => decide(x, "decline", "")),
+			act("Edit", "", () => {   // the author's own wording, starting from the text on offer (or from an earlier edit)
+				const ta = el("textarea", { rows: 6, "aria-label": "Your version", "data-mode": "edit" });
+				ta.value = own ? own.text : can.text;
+				st.rv.drafts.set(x.id, ta);
+				drawStudyPanel();
+				ta.focus();
+			}, can ? {} : { disabled: true, title: "No text to edit" }),
 			act("Comment", "", () => {
 				const ta = el("textarea", { rows: 3, placeholder: "Your comment", "aria-label": "Your comment" });
 				ta.value = d?.action === "comment" ? d.note : "";
