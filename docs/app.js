@@ -1458,7 +1458,7 @@ const reviewFile = (kind) => `report/review-${kind}-${S.study.paper}.json`;
 function parseNamed(path, text) {
 	try { return JSON.parse(text); } catch (e) { throw new Error(`${path} could not be read (${e.message})`); }
 }
-function decisionsIn(path, text) {   // {item id: {action, note, at, by, done?}}; action "edit" adds of ("after" | "reply") and text, the author's own wording
+function decisionsIn(path, text) {   // {item id: {action, note, at, by, done?}}; action "edit" adds after (the author's wording of the text), reply (the author's reply), or both
 	const d = parseNamed(path, text);
 	if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error(`${path} is not an object of decisions by item id`);
 	return d;
@@ -1567,7 +1567,7 @@ function goReview(id) {   // an item: its card in the panel, its place in the dr
 	if (P) scrollTo({ top: Math.max(0, P.div.offsetTop + at.lines[0][1] * P.h - (small() ? 80 : innerHeight / 3)), behavior: "smooth" });
 }
 
-async function decide(x, action, note, own) {   // own: { of, text } of an edit
+async function decide(x, action, note, own) {   // own: { after?, reply? } of an edit
 	const st = S.study, path = reviewFile("decisions");
 	st.rv.saving = true;
 	drawStudyPanel();
@@ -1605,23 +1605,22 @@ function tight(f, N = 6) {
 const sideOf = (segs, drop) => segs.filter(([k]) => k !== drop).map(([k, t]) => (k ? el("span", { class: "rv-" + k }, t) : t));   // Before drops the insertions, After the deletions
 const beforeAfter = (segs, whole) => { const f = whole ? segs : tight(segs); return [["Before", sideOf(f, "ins")], ["After", sideOf(f, "del")]]; };
 const afterOf = (segs) => segs.filter(([k]) => k !== "del").map(([, t]) => t).join("");
-function editable(x) {   // what the author may reword by hand: the text a suggestion or a drafted fix leaves, or a drafted reply
+function targets(x) {   // what the author may write by hand: after, the text a suggestion or a drafted fix leaves (null: none); reply, starting from a drafted one
 	const d = x.draft;
-	if (x.kind === "suggestion") return { of: "after", text: afterOf(x.full) };
-	if (d?.kind === "fix") return { of: "after", text: afterOf(d.full) };
-	if (d?.kind === "reply" && d.reply) return { of: "reply", text: d.reply };
-	return null;
+	return { after: x.kind === "suggestion" ? afterOf(x.full) : d?.kind === "fix" ? afterOf(d.full) : null, reply: (d?.kind === "fix" || d?.kind === "reply") && d.reply ? d.reply : "" };
 }
+const ownOf = (d) => (d?.action !== "edit" ? null   // an edit saved before both could be written held { of, text }
+	: { after: d.after ?? (d.of === "after" ? d.text : null), reply: d.reply ?? (d.of === "reply" ? d.text : null) });
 function reviewParts(x, whole, own) {   // [label, content] of each box of an item's card; own: the author's edit, shown in place of what it rewords
-	const mine = (parts) => (own?.of === "after" ? [parts[0], ["Your version", own.text]] : parts);
-	if (x.kind === "suggestion") return mine(beforeAfter(x.full, whole));
+	const mine = (parts) => (own?.after != null ? [parts[0], ["Your version", own.after]] : parts);
+	const reply = (label, text) => (own?.reply != null ? [["Your reply", own.reply]] : text ? [[label, text]] : []);
+	if (x.kind === "suggestion") return [...mine(beforeAfter(x.full, whole)), ...reply()];
 	const d = x.draft, out = [["Comment", x.messages.map((m) => el("p", {}, el("b", {}, m.by + " "), m.text))]];
 	if (x.anchor && d?.kind !== "fix") out.push(["On the text", x.anchor]);   // a fix's Before already shows it
-	if (!d) out.push(["Drafted answer", "None yet."]);
-	else if (d.kind === "fix") { out.push(...mine(beforeAfter(d.full, whole))); if (d.reply) out.push(["Reply to post, then resolve", d.reply]); }
-	else if (d.kind === "structural") out.push(["Plan", el("ol", {}, (d.plan || []).map((p) => el("li", {}, p)))]);
-	else if (own?.of === "reply") out.push(["Your reply", own.text]);
-	else out.push([d.resolve === false ? "Reply to post" : "Reply to post, then resolve", d.reply || ""]);
+	if (!d) out.push(...(own?.reply != null ? reply() : [["Drafted answer", "None yet."]]));
+	else if (d.kind === "fix") out.push(...mine(beforeAfter(d.full, whole)), ...reply("Reply to post, then resolve", d.reply));
+	else if (d.kind === "structural") out.push(["Plan", el("ol", {}, (d.plan || []).map((p) => el("li", {}, p)))], ...reply());
+	else out.push(...reply(d.resolve === false ? "Reply to post" : "Reply to post, then resolve", d.reply || " "));
 	return out;
 }
 
@@ -1638,7 +1637,7 @@ function reviewPanel() {
 	const where = x.page == null ? "Not in the PDF (commented out or removed)" : R.rvFound && !R.rvFound.has(x.id) ? `Not found on this draft's page ${x.page}`
 		: x.near ? "Not in the PDF; it sat just above the mark" : "";
 	const open = (full) => { st.rv.full = full; st.rv.fullY = 0; drawStudyPanel(); };
-	const own = d?.action === "edit" ? d : null, can = editable(x);
+	const own = ownOf(d), can = targets(x);
 	const part = ([label, content], whole) => {
 		const box = el("div", { class: "rv-box", onclick: whole ? null : () => open(true) }, content);
 		if (!whole) cutWatch.observe(box);
@@ -1656,15 +1655,24 @@ function reviewPanel() {
 	let acts;
 	if (d?.done) acts = el("div", { class: "rv-done" }, el("p", { class: "rv-state" }, state), el("p", {}, `Done on ${day(d.done)}`));
 	else if (!st.canEdit) acts = el("p", { class: "rv-state" }, state || "Not decided");
-	else if (draft) acts = el("div", { class: "rv-write" }, draft.dataset.mode === "edit" ? el("p", { class: "rv-lbl" }, can.of === "reply" ? "Your reply" : "Your version of After") : null, draft, el("div", { class: "rv-acts" },
+	else if (draft?.edit) {   // the author's own wording: of the text on offer, of the reply, or of both, one shown at a time
+		const seg = (which, label) => el("button", { class: "rv-pick" + (draft.which === which ? " on" : ""), "aria-pressed": String(draft.which === which), disabled: !draft[which] || null,
+			title: draft[which] ? null : "This item has no text to reword", onclick: () => { draft.which = which; drawStudyPanel(); draft[which].focus(); } }, label);
+		acts = el("div", { class: "rv-write" }, el("div", { class: "rv-seg" }, seg("after", "Suggested text"), seg("reply", `Reply to ${(x.by || "them").split(" ")[0]}`)),
+			draft[draft.which], el("div", { class: "rv-acts" },
+			act("Cancel", "", () => { st.rv.drafts.delete(x.id); drawStudyPanel(); }),
+			act(busy ? "Saving…" : "Save", "primary", () => {
+				const after = draft.after?.value.trim(), reply = draft.reply.value.trim(), kept = {};
+				if (draft.after && !after) { toast("Empty text: tap Decline instead"); draft.which = "after"; drawStudyPanel(); return; }
+				if (draft.after && after !== can.after.trim()) kept.after = after;
+				if (reply && reply !== can.reply.trim()) kept.reply = reply;
+				if (!Object.keys(kept).length) { toast("Nothing changed: tap Approve instead"); return; }
+				decide(x, "edit", "", kept);
+			})));
+	} else if (draft) acts = el("div", { class: "rv-write" }, draft, el("div", { class: "rv-acts" },
 		act("Cancel", "", () => { st.rv.drafts.delete(x.id); drawStudyPanel(); }),
 		act(busy ? "Saving…" : "Save", "primary", () => {
 			const note = draft.value.trim();
-			if (draft.dataset.mode === "edit") {
-				if (!note) { toast("Empty: tap Decline instead"); draft.focus(); return; }
-				if (note === can.text.trim()) { toast("Unchanged: tap Approve instead"); draft.focus(); return; }
-				return decide(x, "edit", "", { of: can.of, text: note });
-			}
 			if (!note) { toast("A comment needs a note"); draft.focus(); return; }
 			decide(x, "comment", note);
 		})));
@@ -1673,13 +1681,14 @@ function reviewPanel() {
 			// a comment with no drafted answer has nothing to approve
 			act("✓ Approve", "rv-ok", () => decide(x, "approve", ""), x.kind === "comment" && !x.draft ? { disabled: true, title: "No drafted answer to approve yet" } : {}),
 			act("✗ Decline", "", () => decide(x, "decline", "")),
-			act("Edit", "", () => {   // the author's own wording, starting from the text on offer (or from an earlier edit)
-				const ta = el("textarea", { rows: 6, "aria-label": "Your version", "data-mode": "edit" });
-				ta.value = own ? own.text : can.text;
-				st.rv.drafts.set(x.id, ta);
+			act("Edit", "", () => {   // starts from the text and reply on offer, or from an earlier edit
+				const box = (label, value) => { const ta = el("textarea", { rows: 6, "aria-label": label, placeholder: label }); ta.value = value; return ta; };
+				const e = { edit: true, after: can.after == null ? null : box("Your version of the text", own?.after ?? can.after), reply: box("Your reply", own?.reply ?? can.reply) };
+				e.which = e.after ? "after" : "reply";
+				st.rv.drafts.set(x.id, e);
 				drawStudyPanel();
-				ta.focus();
-			}, can ? {} : { disabled: true, title: "No text to edit" }),
+				e[e.which].focus();
+			}),
 			act("Comment", "", () => {
 				const ta = el("textarea", { rows: 3, placeholder: "Your comment", "aria-label": "Your comment" });
 				ta.value = d?.action === "comment" ? d.note : "";

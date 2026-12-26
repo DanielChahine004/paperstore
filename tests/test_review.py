@@ -322,6 +322,10 @@ def test_the_demo_shows_the_tab(browser, gh):
     assert not page.errors
 
 
+def pick(page, name):
+    page.locator("#panel .rv-pick", has_text=name).click()
+
+
 def test_an_edit_keeps_the_authors_own_wording(page, gh):
     open_review(page)
     jump(page, 1)
@@ -329,12 +333,12 @@ def test_an_edit_keeps_the_authors_own_wording(page, gh):
     box = page.locator("#panel .rv-write textarea")
     assert box.input_value() == "The crystal is read out by a dense array of small sensors.", "starts from the text on offer"
     button(page, "Save").click()
-    page.locator("#toast", has_text="Unchanged").wait_for(timeout=5000)
+    page.locator("#toast", has_text="Nothing changed").wait_for(timeout=5000)
     box.fill("The crystal is read out by a fine array of small sensors.")
     button(page, "Save").click()
     wait_commits(page, gh, 1)
     d = decisions(gh)["s-2"]
-    assert (d["action"], d["of"], d["text"]) == ("edit", "after", "The crystal is read out by a fine array of small sensors.")
+    assert (d["action"], d["after"]) == ("edit", "The crystal is read out by a fine array of small sensors.") and "reply" not in d
     assert decisions(gh)["s-4"] == DONE and decisions(gh)["zz-gone"] == OLD
     jump(page, 1)
     text = card(page).inner_text()
@@ -345,8 +349,53 @@ def test_an_edit_keeps_the_authors_own_wording(page, gh):
     assert not page.errors
 
 
-def test_nothing_to_edit_no_edit(page, gh):
+def test_the_author_chooses_the_text_or_the_reply(page, gh):
+    open_review(page)
+    jump(page, 1)
+    button(page, "Edit").click()
+    box = page.locator("#panel .rv-write textarea")
+    box.fill("The crystal is read out by a fine array of small sensors.")
+    pick(page, "Reply to Robin")
+    assert box.input_value() == "", "a suggestion has no drafted reply"
+    box.fill("Fine is closer than dense.")
+    pick(page, "Suggested text")
+    assert "fine array" in box.input_value(), "switching keeps what was typed"
+    button(page, "Save").click()
+    wait_commits(page, gh, 1)
+    d = decisions(gh)["s-2"]
+    assert (d["after"], d["reply"]) == ("The crystal is read out by a fine array of small sensors.", "Fine is closer than dense.")
+    jump(page, 1)
+    text = card(page).inner_text()
+    assert "fine array" in text and "Fine is closer than dense." in text and "YOUR REPLY" in text.upper()
+    assert not page.errors
+
+
+def test_a_reply_alone_leaves_the_suggested_text(page, gh):
+    open_review(page)
+    jump(page, 1)
+    button(page, "Edit").click()
+    pick(page, "Reply to Robin")
+    page.locator("#panel .rv-write textarea").fill("Agreed, thanks.")
+    button(page, "Save").click()
+    wait_commits(page, gh, 1)
+    d = decisions(gh)["s-2"]
+    assert d["reply"] == "Agreed, thanks." and "after" not in d
+    assert not page.errors
+
+
+def test_an_item_with_no_text_takes_a_reply_only(page, gh):
     open_review(page)
     jump(page, 2)   # a comment whose draft is a plan
-    assert button(page, "Edit").is_disabled()
+    button(page, "Edit").click()
+    assert page.locator("#panel .rv-pick", has_text="Suggested text").is_disabled()
+    assert page.locator("#panel .rv-pick.on").inner_text() == "Reply to Robin"
+    assert not page.errors
+
+
+def test_an_edit_saved_in_the_first_form_still_shows(page, gh):
+    (gh.repos[STUDY]["main"] / DECISIONS).write_text(json.dumps({"s-2": {"action": "edit", "note": "", "of": "after", "text": "An older wording.", "at": OLD["at"], "by": "tester"}}))
+    page.reload()
+    open_review(page)
+    jump(page, 1)
+    assert "An older wording." in card(page).inner_text()
     assert not page.errors
