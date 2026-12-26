@@ -333,16 +333,11 @@ button.toc:hover { background: var(--sunk); }
 .rv-hd b { color: var(--ink); font-weight: 600; }
 .rv-warn { font-size: 12.5px; color: var(--bad); }
 .rv-mid { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-.rv-part { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 54px; }
+.rv-part { display: flex; flex-direction: column; flex: none; }
 .rv-lbl { font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-.rv-box { position: relative; flex: 0 1 auto; min-height: 0; max-height: 26vh; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px;
-	font: 14px/1.45 "Source Serif 4", Charter, Georgia, serif; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; cursor: pointer; }
+.rv-box { flex: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px;
+	font: 14px/1.45 "Source Serif 4", Charter, Georgia, serif; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; }
 .rv-box ol { margin: 0; padding-left: 18px; white-space: normal; }
-.rv-box.cut::after { content: "Tap for the whole sentence"; position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 9px 2px; text-align: right;
-	font: 11.5px Inter, system-ui, sans-serif; color: var(--muted); background: linear-gradient(transparent, var(--surface) 55%); }
-.rv-full .rv-part { flex: none; }
-.rv-full .rv-box { flex: none; max-height: none; cursor: auto; }
-.rv-close { flex: none; }
 .rv-del { background: var(--bad-soft); text-decoration: line-through; border-radius: 2px; }
 .rv-ins { background: var(--ok-soft); border-radius: 2px; }
 .rv-state { font-size: 12.5px; color: var(--muted); max-height: 3em; overflow: auto; overflow-wrap: anywhere; }
@@ -355,9 +350,7 @@ button.toc:hover { background: var(--sunk); }
 .rv-acts .rv-ok:hover { background: var(--ok); color: #fff; filter: brightness(1.08); }
 .rv-write textarea { display: block; resize: none; font-size: 16px; }
 .rv-box.rv-can { cursor: text; border-style: dashed; }
-.rv-box.rv-can.cut::after { content: "Tap to edit"; }
-.rv-box.rv-none { color: var(--muted); min-height: 0; }
-.rv-part.rv-write { flex: none; }
+.rv-box.rv-none { color: var(--muted); }
 .rv-nav { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .rv-step { font-size: 18px; padding: 0 6px; }
 .rv-step:disabled { opacity: .3; cursor: default; }
@@ -374,5 +367,4 @@ button.toc:hover { background: var(--sunk); }
 	#panel[data-tab="review"]:not(.tall) { height: 58vh; }
 	body.paneled:has(#panel[data-tab="review"]) #sheet { padding-bottom: 62vh; }
 	#panel .ptabs .btn { padding: 6px 2px; }
-	.rv-box { max-height: 15vh; }
 }
