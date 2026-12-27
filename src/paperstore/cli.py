@@ -479,18 +479,25 @@ def cmd_pointers(s, args):
         try:
             texts.append((name, Path(name).read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as err:
-            sys.exit(f"cannot read {name}: {err}")
-    total, kinds = 0, []
+            print(f"cannot read {name}: {err}", file=sys.stderr)
+            sys.exit(2)                       # could not check: not a finding
+    total, kinds, rows = 0, [], []
     for name, text in texts:
         count, findings = pointers.scan(s, text)
         total += count
         for f in findings:
             kinds.append(f.kind)
-            print(f"{name}:{f.line}: {f.message}")
+            rows.append({"file": name, "line": f.line, "kind": f.kind, "message": f.message, "write": f.write})
+            if not args.json:
+                print(f"{name}:{f.line}: {f.message}")
     free = kinds.count("free-text")
-    print(f"{total} pointer(s) in {len(texts)} file(s): {kinds.count('unresolved')} unresolved, "
-          f"{free} free-text citation(s) without a pointer"
-          + (" (not a failure without --strict)" if free and not args.strict else ""))
+    if args.json:
+        print(json.dumps({"pointers": total, "files": len(texts), "unresolved": kinds.count("unresolved"),
+                          "free_text": free, "findings": rows}, ensure_ascii=False, indent=1))
+    else:
+        print(f"{total} pointer(s) in {len(texts)} file(s): {kinds.count('unresolved')} unresolved, "
+              f"{free} free-text citation(s) without a pointer"
+              + (" (not a failure without --strict)" if free and not args.strict else ""))
     sys.exit(1 if len(kinds) > free or (args.strict and free) else 0)
 
 
@@ -585,6 +592,9 @@ def main(argv=None):
     a = sub.add_parser("pointers", help="check the cite:Key pointers in text files")
     a.add_argument("file", nargs="+")
     a.add_argument("--strict", action="store_true", help="fail on a free-text citation too")
+    a.add_argument("--json", action="store_true", help="the counts and findings as one JSON object")
+    a.epilog = ("exit 0: every pointer resolves; 1: a pointer does not resolve (or, with --strict, a free-text "
+                "citation); 2: could not check (no store, an unreadable store or file, bad usage)")
 
     a = sub.add_parser("find", help="look up the pointer for a work")
     a.add_argument("words", nargs="+")
@@ -592,7 +602,17 @@ def main(argv=None):
     a.add_argument("--limit", type=int, default=10)
 
     args = ap.parse_args(argv)
-    s = _store(args)
+    if args.cmd == "pointers":            # its exit 1 means a finding, so a store that cannot be read is 2
+        try:
+            s = _store(args)
+        except SystemExit as ex:
+            print(ex.code, file=sys.stderr)
+            sys.exit(2)
+        except Exception as ex:
+            print(f"cannot read the store: {type(ex).__name__}: {ex}", file=sys.stderr)
+            sys.exit(2)
+    else:
+        s = _store(args)
     globals()["cmd_" + args.cmd](s, args)
 
 

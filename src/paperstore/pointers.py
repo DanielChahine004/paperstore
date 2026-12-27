@@ -113,6 +113,7 @@ class Finding:
     line: int
     kind: Literal["unresolved", "free-text", "unclosed-fence"]
     message: str
+    write: str | None = None      # the pointer to write instead, where exactly one work fits
 
 
 def _trim_doi(doi: str) -> str:
@@ -194,7 +195,8 @@ def scan(s: Store, text: str) -> tuple[int, list[Finding]]:
                 out.append(Finding(i, "unresolved", str(err)))
         if not LATEX.search(line):     # a pointer excuses free text about its own work only
             pointed = {m.group(1) for m in found}
-            out += [Finding(i, "free-text", msg) for msg, keys in _free_text(s, recs, line) if not pointed & set(keys)]
+            out += [Finding(i, "free-text", msg, f"cite:{keys[0]}" if len(keys) == 1 else None)
+                    for msg, keys in _free_text(s, recs, line) if not pointed & set(keys)]
     if fence:
         out.append(Finding(fence[1], "unclosed-fence", "this code block is never closed, so the rest was not read"))
     return count, out

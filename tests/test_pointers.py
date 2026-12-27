@@ -114,8 +114,8 @@ def test_code_blocks_and_cite_ok_lines_are_skipped(store, tmp_path, capsys):
 def test_an_unclosed_code_block_or_a_missing_file_is_an_error(store, tmp_path, capsys):
     code, out, _ = run(store, capsys, "pointers", note(tmp_path, "```\ncite:Nokey2020\n"))
     assert code == 1 and "never closed" in out
-    code, _, message = run(store, capsys, "pointers", str(tmp_path / "absent.md"))
-    assert code == 1 and "absent.md" in message
+    code, _, _ = run(store, capsys, "pointers", str(tmp_path / "absent.md"))
+    assert code == 2                               # could not check: 2, not a finding
 
 
 def test_a_passage_pointer_resolves_and_a_wrong_id_does_not(store, tmp_path, capsys):
@@ -207,3 +207,23 @@ def test_a_pointer_excuses_only_its_own_work(store, capsys, tmp_path):
     assert code == 1 and "write cite:Moreau2018" in out and "write cite:Li2010" in out, out
     f = note(tmp_path, "As cite:Moreau2018 and Li et al. (2010) cite:Li2010 show.\n")
     assert run(store, capsys, "pointers", "--strict", f)[0] == 0
+
+
+def test_pointers_json_and_its_exit_codes(store, capsys, tmp_path):
+    # a caller (a notes check) must tell "refuse" (1) from "could not check" (2) without reading prose
+    f = note(tmp_path, "see cite:Nokey2020 and Li et al. (2010)\n")
+    code, out, _ = run(store, capsys, "pointers", "--json", f)
+    got = json.loads(out)
+    assert code == 1 and got["pointers"] == 1 and got["unresolved"] == 1 and got["free_text"] == 1
+    assert [(x["file"], x["line"], x["kind"]) for x in got["findings"]] == [(f, 1, "unresolved"), (f, 1, "free-text")]
+    assert got["findings"][1]["write"] == "cite:Li2010" and "message" in got["findings"][0]
+    ok = note(tmp_path, "see cite:Li2010\n")
+    assert run(store, capsys, "pointers", "--json", ok)[0] == 0
+    for argv in (["--store", str(tmp_path / "nostore"), "pointers", ok], ["--store", str(store), "pointers", str(tmp_path / "missing.md")]):
+        with pytest.raises(SystemExit) as ex:
+            main(argv)
+        assert ex.value.code == 2, argv
+    (store / "references.bib").write_text("@article{Broken,\n  title = {no end", encoding="utf-8")
+    with pytest.raises(SystemExit) as ex:
+        main(["--store", str(store), "pointers", ok])
+    assert ex.value.code == 2
