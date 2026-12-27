@@ -198,3 +198,12 @@ def test_the_store_is_found_through_the_environment(store, capsys, tmp_path, mon
     monkeypatch.setenv("PAPERSTORE", str(tmp_path / "nowhere"))
     with pytest.raises(SystemExit, match="PAPERSTORE"):
         main(["cite", "Li2010"])
+
+
+def test_a_pointer_excuses_only_its_own_work(store, capsys, tmp_path):
+    # one pointer on a long line hid every other free-text citation on it
+    f = note(tmp_path, "As Moreau2018 and Li et al. (2010) show, see cite:Moreau2018a.\n")
+    code, out, _ = run(store, capsys, "pointers", "--strict", f)
+    assert code == 1 and "write cite:Moreau2018" in out and "write cite:Li2010" in out, out
+    f = note(tmp_path, "As cite:Moreau2018 and Li et al. (2010) cite:Li2010 show.\n")
+    assert run(store, capsys, "pointers", "--strict", f)[0] == 0

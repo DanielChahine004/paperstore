@@ -132,7 +132,8 @@ def _who(e: bib.Entry) -> str:
     return bib.plain(first)
 
 
-def _free_text(s: Store, recs: dict, line: str) -> list[str]:
+def _free_text(s: Store, recs: dict, line: str) -> list[tuple[str, list[str]]]:
+    """(message, the store keys it could mean) for each citation written as free text on the line."""
     out, seen = [], set()
     for m in DOI.finditer(line):
         doi = _trim_doi(m.group())
@@ -142,12 +143,12 @@ def _free_text(s: Store, recs: dict, line: str) -> list[str]:
             continue
         seen.add(doi.lower())
         keys = [e.key for e in s.entries if e.doi == doi.lower()]
-        out.append(f"bare DOI {doi}: " + (f"write cite:{keys[0]}" if keys else f"not in the store: paperstore add {doi}"))
+        out.append((f"bare DOI {doi}: " + (f"write cite:{keys[0]}" if keys else f"not in the store: paperstore add {doi}"), keys))
     keys_here = {e.key for e in s.entries}
     for m in BARE_KEY.finditer(line):       # a work named by its key alone: nothing resolves it
         if m.group(1) in keys_here and m.group(1) not in seen:
             seen.add(m.group(1))
-            out.append(f"bare key {m.group(1)}: write cite:{m.group(1)}")
+            out.append((f"bare key {m.group(1)}: write cite:{m.group(1)}", [m.group(1)]))
     spans = []
     for rx in AUTHOR_YEAR:
         for m in rx.finditer(line):
@@ -165,13 +166,13 @@ def _free_text(s: Store, recs: dict, line: str) -> list[str]:
                 advice = "matches several keys: write " + " or ".join(f"cite:{k}" for k in keys)
             else:
                 advice = "not in the store: paperstore add DOI --pdf FILE"
-            out.append(f"'{text}': {advice}")
+            out.append((f"'{text}': {advice}", keys))
     return out
 
 
 def scan(s: Store, text: str) -> tuple[int, list[Finding]]:
     """(number of pointers, findings). Fenced code blocks and lines marked cite-ok are skipped.
-    A free-text citation is one with no pointer on its line."""
+    A free-text citation is one whose work has no pointer on its line."""
     recs, count, out, fence = s.records(), 0, [], None
     for i, line in enumerate(text.splitlines(), 1):
         mark = re.match(r"\s*(```+|~~~+)", line)
@@ -191,8 +192,9 @@ def scan(s: Store, text: str) -> tuple[int, list[Finding]]:
                 resolve(s, Pointer(m.group(1), m.group(2)))
             except Unresolved as err:
                 out.append(Finding(i, "unresolved", str(err)))
-        if not found and not LATEX.search(line):
-            out += [Finding(i, "free-text", msg) for msg in _free_text(s, recs, line)]
+        if not LATEX.search(line):     # a pointer excuses free text about its own work only
+            pointed = {m.group(1) for m in found}
+            out += [Finding(i, "free-text", msg) for msg, keys in _free_text(s, recs, line) if not pointed & set(keys)]
     if fence:
         out.append(Finding(fence[1], "unclosed-fence", "this code block is never closed, so the rest was not read"))
     return count, out
