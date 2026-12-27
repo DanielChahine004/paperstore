@@ -121,3 +121,14 @@ def test_a_title_misread_by_ocr_still_names_its_paper():
     from paperstore.pdf import _near
     assert _near("onthemathematicalfoundationsoftheoreticalstatistics"[:40], "ixonthemathematicalfoimdationsoftheoreticalstatisticsbyrafisher")
     assert not _near("onthemathematicalfoundationsoftheoreticalstatistics"[:40], "advancesintimeofflightpetsurtikarp")
+
+
+def test_a_software_records_version_is_kept():
+    # a software record's version was dropped, so a paper printed "version , 2026"
+    from paperstore import records
+    assert "version" in records.KEEP
+    c = {"type": "software", "title": "Tool", "version": "0.7.0-rc.1", "publisher": "Github",
+         "DOI": "10.9999/tool.1", "issued": {"date-parts": [[2026]]}, "author": [{"family": "Roe", "given": "A."}]}
+    e = records.make_entry("Roe2026", c)
+    assert e.fields["version"] == "0.7.0-rc.1" and "version = {0.7.0-rc.1}" in e.raw
+    assert "version" not in records.make_entry("Roe2026", {**c, "version": ""}).fields

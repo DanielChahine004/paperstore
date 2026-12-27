@@ -13,7 +13,7 @@ import urllib.request
 from .bib import Entry, plain
 
 KEEP = ("type", "title", "container-title", "volume", "issue", "page", "article-number", "issued",
-        "published-print", "published-online", "author", "publisher", "ISSN", "ISBN", "DOI", "URL")
+        "published-print", "published-online", "author", "publisher", "version", "ISSN", "ISBN", "DOI", "URL")
 
 
 def fetch(doi):
@@ -139,6 +139,8 @@ def make_entry(key, c, pdf=None):
         f["pages"] = _tex(c.get("page") or c["article-number"]).replace("-", "--").replace("----", "--")
     if c.get("publisher"):
         f["publisher"] = _tex(c["publisher"])
+    if c.get("version"):                         # software and datasets
+        f["version"] = _tex(str(c["version"]))
     if c.get("ISSN"):
         f["issn"] = c["ISSN"][0] if isinstance(c["ISSN"], list) else c["ISSN"]
     f["doi"] = c.get("DOI", "")
@@ -147,4 +149,4 @@ def make_entry(key, c, pdf=None):
         f["file"] = key + ".pdf" if pdf is True else pdf
     body = ",\n".join(f"  {n} = {{{v}}}" for n, v in f.items() if v)
     raw = f"@{bibtype}{{{key},\n{body}\n}}"
-    return Entry(bibtype, key, raw, f)
+    return Entry(bibtype, key, raw, {n: v for n, v in f.items() if v})
