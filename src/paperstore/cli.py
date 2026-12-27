@@ -11,9 +11,12 @@
     paperstore set KEY ID [...]            change an annotation's status, note or tags
     paperstore annotate KEY --figure N -p PAGE   box the Nth figure on a page instead
     paperstore link KEY [ID]               the viewer URL that opens it
+    paperstore cite KEY[/ID]...            the work (and passage) a pointer names
+    paperstore pointers [--strict] FILE... resolve every cite:Key in the files; report citations without one
+    paperstore find WORDS... [--passages]  the pointer to write for a work, by key, author, title or year
 
-Run inside the store, or pass --store PATH. --json on search, info and notes
-prints machine-readable output.
+Run inside the store, or pass --store PATH. --json on search, info, notes and
+cite prints machine-readable output.
 
 What check holds:
   - every DOI has its record cached, and each key's surname and year match it
@@ -26,12 +29,13 @@ What check holds:
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
 from pathlib import Path
 
-from . import bib, pdf, records
+from . import bib, pdf, pointers, records
 from .store import Store, me, new_id, now
 
 
@@ -39,7 +43,13 @@ def _store(args):
     root = Path(args.store) if args.store else Path.cwd()
     while not (root / "references.bib").exists():
         if root.parent == root:
-            sys.exit("not in a paper store: no references.bib here or above (use --store)")
+            env = os.environ.get("PAPERSTORE")      # outside a store: the store the environment names
+            if args.store or not env:
+                sys.exit("not in a paper store: no references.bib here or above (use --store, or set PAPERSTORE)")
+            root = Path(env)
+            if not (root / "references.bib").exists():
+                sys.exit(f"PAPERSTORE names {root}, which holds no references.bib")
+            break
         root = root.parent
     s = Store(root)
     s.load()
@@ -433,6 +443,71 @@ def cmd_link(s, args):
     print(s.link(s.entry(args.key).key, args.id))
 
 
+# ---- pointers --------------------------------------------------------------------------------
+
+def cmd_cite(s, args):
+    out, bad = [], []
+    for text in args.pointer:
+        try:
+            out.append(pointers.record(s, pointers.parse(text)))
+        except pointers.Unresolved as err:
+            bad.append(str(err))
+    if bad:
+        sys.exit("\n".join(bad))
+    if args.json:
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        return
+    for i, r in enumerate(out):
+        if i:
+            print()
+        print(r["pointer"])
+        rows = [("authors", "; ".join(r["authors"])), ("year", r["year"]), ("title", r["title"]), ("doi", r["doi"] or "none")]
+        if "page" in r:
+            v = r["value"]
+            rows += [("page", f"p.{r['page']}"),
+                     ("quote", f'"{r["quote"]}"' if r["quote"] else "[box" + (f": {r['label']}" if r["label"] else "") + "]"),
+                     ("value", f"{v.get('number')} {v.get('unit', '')}".rstrip() if v else None),
+                     ("status", r["status"]), ("link", r["link"])]
+        for name, value in rows:
+            if value:
+                print(f"{name:>10}: {value}")
+
+
+def cmd_pointers(s, args):
+    texts = []
+    for name in args.file:
+        try:
+            texts.append((name, Path(name).read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as err:
+            sys.exit(f"cannot read {name}: {err}")
+    total, kinds = 0, []
+    for name, text in texts:
+        count, findings = pointers.scan(s, text)
+        total += count
+        for f in findings:
+            kinds.append(f.kind)
+            print(f"{name}:{f.line}: {f.message}")
+    free = kinds.count("free-text")
+    print(f"{total} pointer(s) in {len(texts)} file(s): {kinds.count('unresolved')} unresolved, "
+          f"{free} free-text citation(s) without a pointer"
+          + (" (not a failure without --strict)" if free and not args.strict else ""))
+    sys.exit(1 if len(kinds) > free or (args.strict and free) else 0)
+
+
+def cmd_find(s, args):
+    wanted, hits = pointers.find(s, args.words)
+    if not wanted:
+        sys.exit("give at least one word to look for")
+    if not hits:
+        sys.exit(f"no work in the store matches {' '.join(wanted)!r} in its key, authors, title or year")
+    for n, e in hits[:args.limit]:
+        print(f"cite:{e.key}  [{n}/{len(wanted)} words]  {pointers.tidy(e.fields.get('title', ''))}")
+        if args.passages:
+            for note in s.notes(e.key):
+                print(f"    cite:{e.key}/{note['id']} p.{note.get('page')} {pointers.passage_text(note)}")
+    print(f"{len(hits)} work(s) match" + (f"; best {args.limit} shown" if len(hits) > args.limit else ""))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="paperstore", description=__doc__.split("\n")[0])
     ap.add_argument("--store", help="the store folder (default: here or above)")
@@ -502,6 +577,19 @@ def main(argv=None):
     a = sub.add_parser("link", help="viewer URL")
     a.add_argument("key")
     a.add_argument("id", nargs="?")
+
+    a = sub.add_parser("cite", help="the work or passage a pointer names")
+    a.add_argument("pointer", nargs="+", help="Key or Key/id, with or without cite:")
+    a.add_argument("--json", action="store_true")
+
+    a = sub.add_parser("pointers", help="check the cite:Key pointers in text files")
+    a.add_argument("file", nargs="+")
+    a.add_argument("--strict", action="store_true", help="fail on a free-text citation too")
+
+    a = sub.add_parser("find", help="look up the pointer for a work")
+    a.add_argument("words", nargs="+")
+    a.add_argument("--passages", action="store_true", help="add each annotation as cite:Key/id")
+    a.add_argument("--limit", type=int, default=10)
 
     args = ap.parse_args(argv)
     s = _store(args)
