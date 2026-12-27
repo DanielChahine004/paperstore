@@ -104,6 +104,10 @@ NOT_NAMES = frozenset(("January February March April May June July August Septem
 LATEX = re.compile(r"\\(?:cite[a-z]*\*?|claim)\s*(?:\[[^\]]*\])*\{")   # a pointer as a paper writes it
 
 
+# a word that could be a key (letters then a digit somewhere), not part of a path, a file name or a pointer
+BARE_KEY = re.compile(r"(?<![\w/:{\\.-])([^\W\d_][^\W\d_-]*\d[\w-]*)(?![\w/-]|\.[a-z])")
+
+
 @dataclass(frozen=True)
 class Finding:
     line: int
@@ -139,6 +143,11 @@ def _free_text(s: Store, recs: dict, line: str) -> list[str]:
         seen.add(doi.lower())
         keys = [e.key for e in s.entries if e.doi == doi.lower()]
         out.append(f"bare DOI {doi}: " + (f"write cite:{keys[0]}" if keys else f"not in the store: paperstore add {doi}"))
+    keys_here = {e.key for e in s.entries}
+    for m in BARE_KEY.finditer(line):       # a work named by its key alone: nothing resolves it
+        if m.group(1) in keys_here and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append(f"bare key {m.group(1)}: write cite:{m.group(1)}")
     spans = []
     for rx in AUTHOR_YEAR:
         for m in rx.finditer(line):

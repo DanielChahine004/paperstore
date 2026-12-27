@@ -29,6 +29,7 @@ What check holds:
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -42,7 +43,13 @@ def _store(args):
     root = Path(args.store) if args.store else Path.cwd()
     while not (root / "references.bib").exists():
         if root.parent == root:
-            sys.exit("not in a paper store: no references.bib here or above (use --store)")
+            env = os.environ.get("PAPERSTORE")      # outside a store: the store the environment names
+            if args.store or not env:
+                sys.exit("not in a paper store: no references.bib here or above (use --store, or set PAPERSTORE)")
+            root = Path(env)
+            if not (root / "references.bib").exists():
+                sys.exit(f"PAPERSTORE names {root}, which holds no references.bib")
+            break
         root = root.parent
     s = Store(root)
     s.load()

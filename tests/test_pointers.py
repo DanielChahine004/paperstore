@@ -178,3 +178,23 @@ def test_dates_and_doi_templates_are_not_citations(store, tmp_path, capsys, line
 
 def test_find_takes_a_plural(store, capsys):
     assert "[2/2 words]" in run(store, capsys, "find", "toy", "blocks")[1]
+
+
+def test_a_bare_key_of_the_store_is_reported_until_it_is_a_pointer(store, capsys, tmp_path):
+    # notes named works by their key alone ("as Abraham2026 does"), which no check could resolve
+    code, out, _ = run(store, capsys, "pointers", "--strict", str(note(tmp_path, "As Moreau2018 found, timing improves.\n")))
+    assert code == 1 and "write cite:Moreau2018" in out, out
+    for fine in ("As cite:Moreau2018 found.\n", "See pdfs/Moreau2018.pdf and \\cite{Moreau2018}.\n", "Moreau2019 is no key.\n"):
+        code, out, _ = run(store, capsys, "pointers", "--strict", str(note(tmp_path, fine)))
+        assert code == 0, (fine, out)
+
+
+def test_the_store_is_found_through_the_environment(store, capsys, tmp_path, monkeypatch):
+    # an agent in another repository had to pass --store on every call
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PAPERSTORE", str(store))
+    main(["cite", "Li2010"])
+    assert "cite:Li2010" in capsys.readouterr().out
+    monkeypatch.setenv("PAPERSTORE", str(tmp_path / "nowhere"))
+    with pytest.raises(SystemExit, match="PAPERSTORE"):
+        main(["cite", "Li2010"])
