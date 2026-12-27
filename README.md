@@ -43,6 +43,21 @@ volume and first page, agree with the record (an entry can excuse a field with
 `nopdf = {reason}` excepted); and that every quote is still on its page.
 `check --fix` re-anchors notes whose boxes moved. `paperstore --help` has the rest.
 
+## Pointers: citing from anywhere else
+
+`Key` names a work and `Key/id` one passage of it. In notes, slides or any
+other text write `cite:Key` or `cite:Key/id` (in a paper, `\cite{Key}` and
+`\claim{Key/id}`), so that authors, DOIs and quotes live only in the store.
+
+    paperstore find timing monolithic --passages   # the pointer to write, best match first
+    paperstore cite Carra2022                      # what a pointer names (--json for scripts)
+    paperstore pointers --strict notes.md          # every pointer resolves; no citation without one
+
+`pointers` fails on a pointer that does not resolve and reports citations typed
+as free text ("Surname et al. (2020)", "(Surname 2020)", a bare DOI) with no
+pointer on their line; `--strict` fails on those too. Fenced code blocks and
+lines marked `cite-ok` are skipped.
+
 Quotes match with case, spacing, line-end hyphens, ligatures and dash variants
 ignored. A quote found more than once is refused until it is longer, or given
 `--page` or `--occurrence`. Text in an image cannot be matched: box it with
@@ -120,7 +135,7 @@ MIT. The demo paper is CC BY 4.0; see `docs/demo/README.md`.
 ## Tests
 
 ```
-uv run pytest tests/test_paperstore.py            # the CLI
+uv run pytest tests/test_paperstore.py tests/test_pointers.py   # the CLI
 uv run pytest tests/test_viewer.py   # the viewer, in headless Chromium
 ```
 
