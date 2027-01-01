@@ -87,6 +87,16 @@ def render(preamble, entries):
     return preamble + "\n\n".join(e.raw for e in entries) + "\n"
 
 
+def set_field(entry, name, value):
+    """Give the entry this field, changing only that line of its source text."""
+    line = f"{name} = {{{value}}}"
+    if name in entry.fields:
+        entry.raw = re.sub(rf"\b{name}\s*=\s*\{{[^{{}}]*\}}", lambda m: line, entry.raw, count=1, flags=re.I)
+    else:
+        entry.raw = entry.raw[:-1].rstrip().rstrip(",") + f",\n  {line}\n}}"
+    entry.fields[name] = value
+
+
 def insert(entries, entry):
     """Place entry in key order (case ignored), the order the file already keeps."""
     keys = [e.key.lower() for e in entries]

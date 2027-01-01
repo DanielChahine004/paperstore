@@ -43,6 +43,25 @@ volume and first page, agree with the record (an entry can excuse a field with
 `nopdf = {reason}` excepted); and that every quote is still on its page.
 `check --fix` re-anchors notes whose boxes moved. `paperstore --help` has the rest.
 
+## Fetching the PDF
+
+    paperstore add DOI --library           # a new entry with its PDF
+    paperstore attach KEY --library        # the PDF for an entry that has none (or --pdf FILE)
+    paperstore library-login               # sign in to your library, in a window
+    paperstore library-login --check       # exit 0 signed in, 75 not
+
+Open copies are tried first (arXiv, PubMed Central, Unpaywall, OpenAlex), then your library's
+proxy. Copy `library.toml.example` to `~/.config/paperstore/library.toml` and fill it in; the
+browser needs Playwright (`pip install playwright && playwright install chromium`), and the
+library route needs Linux or macOS. You sign in yourself; paperstore never sees a password or
+cookie. The profile folder holds your session: keep it out of repositories and backups.
+
+One DOI per call, library fetches at least 5 s apart, and a refusal or bot check ends the
+attempt: follow your library's and the publisher's terms. The publisher's PDF is found from the
+page's `citation_pdf_url`, else from a rule for IEEE Xplore, ScienceDirect, Springer, IOP or
+Wiley (AIP only by the former). Exit codes: 0 filed; 75 sign in again; 76 no copy on any route;
+77 publisher refused or no rule for it; 78 the file is not the paper. A refusal saves nothing.
+
 ## Pointers: citing from anywhere else
 
 `Key` names a work and `Key/id` one passage of it. In notes, slides or any
@@ -136,6 +155,7 @@ MIT. The demo paper is CC BY 4.0; see `docs/demo/README.md`.
 
 ```
 uv run pytest tests/test_paperstore.py tests/test_pointers.py   # the CLI
+uv run pytest tests/test_library.py tests/test_signin.py       # fetching, with a fake library; no network
 uv run pytest tests/test_viewer.py   # the viewer, in headless Chromium
 uv run pytest tests/test_review.py tests/test_review_card.py   # the Review tab, and its card on its own
 ```

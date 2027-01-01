@@ -1,6 +1,9 @@
 """paperstore: a git folder of papers, checked against their DOIs, with anchored notes.
 
     paperstore add DOI [--pdf FILE]        fetch the record, make the key and entry, file the PDF
+    paperstore add DOI --library           the same, fetching the PDF: open copies, then your library
+    paperstore attach KEY|DOI (--pdf FILE | --library)   file a PDF into an entry that has none
+    paperstore library-login [--check]     sign in to your library in a window; --check says whether you are
     paperstore fetch [--refresh]           cache the record of every DOI in the bibliography
     paperstore check [--fix] [--live]      everything below holds, or say what does not
     paperstore search REGEX [-k KEY]       which papers and pages say this
@@ -33,9 +36,10 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
-from . import bib, pdf, pointers, records
+from . import bib, library, pdf, pointers, records, signin
 from .store import Store, me, new_id, now
 
 
@@ -67,33 +71,109 @@ def _excused(e):
 
 # ---- add / fetch -----------------------------------------------------------------------------
 
+def _bare_doi(text):
+    """A DOI without its doi.org or doi: prefix."""
+    return re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", text.strip(), flags=re.I)
+
+
+def _file_pdf(s, e, src, force=False):
+    """Copy src in as the entry's PDF, with its thumbnail; exit if it is not that paper."""
+    if not src.read_bytes().startswith(b"%PDF"):
+        sys.exit(f"{src} is not a PDF")
+    dest = s.pdf_path(e.key)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dest)
+    problem = pdf.identity_problem(dest, e, s.cache)
+    if problem and not force:
+        dest.unlink()
+        sys.exit(problem + "\nnot added; check the file, or pass --force if it is right")
+    pdf.thumbnail(dest, s.thumbs / f"{e.key}.jpg")
+
+
+def _library_config(args):
+    """The library's config for --library (which takes neither --pdf nor --force), else None."""
+    if not args.library:
+        return None
+    if args.pdf or args.force:
+        sys.exit("--library fetches and checks the PDF itself: it takes neither --pdf nor --force")
+    return library.load_config()
+
+
+def _fetch_and_file(s, e, doi, cfg, record):
+    """Fetch the entry's PDF and file it; on a refusal say why on stderr and exit with its code."""
+    s.cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=s.cache) as tmp:
+        try:
+            path, route = library.fetch(e, doi, cfg, record.get("publisher", "the publisher"), Path(tmp),
+                                        lambda line: print(line, flush=True))
+        except signin.Expired as err:
+            print(err.cause, file=sys.stderr)
+            raise
+        except library.Refused as err:
+            print(err, file=sys.stderr)
+            sys.exit(err.code)
+        except signin.SetupError as err:
+            sys.exit(str(err))
+        _file_pdf(s, e, path)
+    print(f"filed {s.pdf_field(e.key)} via {route}")
+
+
 def cmd_add(s, args):
-    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", args.doi.strip(), flags=re.I)
+    cfg = _library_config(args)
+    doi = _bare_doi(args.doi)
     recs = s.records()
     if any(e.doi == doi.lower() for e in s.entries):
-        sys.exit(f"{doi} is already in references.bib as " + next(e.key for e in s.entries if e.doi == doi.lower()))
+        key = next(e.key for e in s.entries if e.doi == doi.lower())
+        sys.exit(f"{doi} is already in references.bib as {key} (a PDF for it: paperstore attach {key})")
     c = recs.get(doi.lower()) or records.fetch(doi)
     recs[doi.lower()] = c
     key = args.key or records.make_key(c, [e.key for e in s.entries])
-    e = records.make_entry(key, c, pdf=s.pdf_field(key) if args.pdf else None)
-    if args.pdf:
-        src = Path(args.pdf)
-        if not src.read_bytes().startswith(b"%PDF"):
-            sys.exit(f"{src} is not a PDF")
-        dest = s.pdf_path(key)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
-        problem = pdf.identity_problem(dest, e, s.cache)
-        if problem and not args.force:
-            dest.unlink()
-            sys.exit(problem + "\nnot added; check the file, or pass --force if it is right")
-    if args.pdf:
-        pdf.thumbnail(dest, s.thumbs / f"{key}.jpg")
+    with_pdf = args.pdf or cfg
+    e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
+    if cfg:
+        _fetch_and_file(s, e, doi, cfg, c)
+    elif args.pdf:
+        _file_pdf(s, e, Path(args.pdf), args.force)
     s.entries = bib.insert(s.entries, e)
     s.save()
     s.save_records(recs)
-    print(f"added {key}: {c.get('title', '')}" + ("" if args.pdf else "  (no PDF yet: save it as " + s.pdf_field(key) + ")"))
+    print(f"added {key}: {c.get('title', '')}" + ("" if with_pdf else "  (no PDF yet: save it as " + s.pdf_field(key) + ")"))
     print(e.raw)
+
+
+def cmd_attach(s, args):
+    cfg = _library_config(args)
+    doi = _bare_doi(args.paper)
+    if doi.startswith("10."):
+        e = next((e for e in s.entries if e.doi == doi.lower()), None)
+        if e is None:
+            sys.exit(f"no entry with DOI {doi} in references.bib (a new paper: paperstore add)")
+    else:
+        e = s.entry(args.paper)
+    old = s.pdf(e)
+    if (old and old.exists()) or s.pdf_path(e.key).exists():
+        sys.exit(f"{e.key} already has a PDF")
+    field = s.pdf_field(e.key)
+    if cfg:
+        if not e.doi:
+            sys.exit(f"{e.key} has no DOI to fetch by: use --pdf")
+        _fetch_and_file(s, e, e.doi, cfg, s.records().get(e.doi, {}))
+    else:
+        _file_pdf(s, e, Path(args.pdf), args.force)
+    bib.set_field(e, "file", field)
+    s.save()
+    print(f"attached {field} to {e.key}" + ("  (now remove its nopdf field)" if "nopdf" in e.fields else ""))
+
+
+def cmd_library_login(args):
+    try:
+        library.login(library.load_config(), args.check)
+    except signin.Expired as err:
+        print(err.cause, file=sys.stderr)
+        raise
+    except signin.SetupError as err:
+        sys.exit(str(err))
+    print("signed in to the library")
 
 
 def cmd_fetch(s, args):
@@ -520,11 +600,27 @@ def main(argv=None):
     ap.add_argument("--store", help="the store folder (default: here or above)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    a = sub.add_parser("add", help="add a paper by DOI")
+    library_help = ("fetch the PDF: open copies, then your library (exit 0 filed, 75 sign in again, 76 no copy, "
+                    "77 publisher refused, 78 not the paper)")
+    force_help = "file the PDF even if its first pages do not show the DOI or title"
+
+    # allow_abbrev=False: these commands act, so a mistyped option is refused, not guessed at
+    a = sub.add_parser("add", help="add a paper by DOI", allow_abbrev=False)
     a.add_argument("doi")
     a.add_argument("--pdf", help="its PDF, copied in as <Key>.pdf")
+    a.add_argument("--library", action="store_true", help=library_help)
     a.add_argument("--key", help="override the generated key")
-    a.add_argument("--force", action="store_true", help="file the PDF even if its first pages do not show the DOI or title")
+    a.add_argument("--force", action="store_true", help=force_help)
+
+    a = sub.add_parser("attach", help="file a PDF into an entry that has none", allow_abbrev=False)
+    a.add_argument("paper", help="its key or DOI")
+    how = a.add_mutually_exclusive_group(required=True)
+    how.add_argument("--pdf", help="its PDF, copied in as <Key>.pdf")
+    how.add_argument("--library", action="store_true", help=library_help)
+    a.add_argument("--force", action="store_true", help=force_help)
+
+    a = sub.add_parser("library-login", help="sign in to your library", allow_abbrev=False)
+    a.add_argument("--check", action="store_true", help="no window: exit 0 if signed in, 75 if not")
 
     a = sub.add_parser("fetch", help="cache DOI records")
     a.add_argument("--refresh", action="store_true")
@@ -602,6 +698,11 @@ def main(argv=None):
     a.add_argument("--limit", type=int, default=10)
 
     args = ap.parse_args(argv)
+    if args.cmd == "library-login":       # the user's library, not a store's
+        if args.store:
+            ap.error("library-login takes no --store")
+        cmd_library_login(args)
+        return
     if args.cmd == "pointers":            # its exit 1 means a finding, so a store that cannot be read is 2
         try:
             s = _store(args)

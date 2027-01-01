@@ -1,0 +1,10 @@
+# Copy to ~/.config/paperstore/library.toml and fill in.
+
+# Your library's sign-in prefix (EZproxy style). Take it from an off-campus link on your
+# library's website; {url} stays as it is.
+proxy = "https://library.example.edu/login?url={url}"
+
+# email = "you@example.org"   # sent to Unpaywall, which requires an address; without it that route is skipped
+# resolver = "https://resolver.example.edu/{doi}"   # opened instead of the proxy's doi.org page
+# profile = "~/.local/share/paperstore/library-profile"   # a credential: keep it out of repositories and backups
+# browser_python = "/path/to/python"   # a Python that has Playwright, if this one has not
