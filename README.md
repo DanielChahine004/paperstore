@@ -137,7 +137,12 @@ MIT. The demo paper is CC BY 4.0; see `docs/demo/README.md`.
 ```
 uv run pytest tests/test_paperstore.py tests/test_pointers.py   # the CLI
 uv run pytest tests/test_viewer.py   # the viewer, in headless Chromium
+uv run pytest tests/test_review.py tests/test_review_card.py   # the Review tab, and its card on its own
 ```
+
+The Review tab's card is one file, `docs/review-card.js` (styles included), that another page can
+take a copy of: it only shows and takes input, and its header comment states what a host passes in.
+`docs/review-card-demo.html` mounts it with made-up data.
 
 The viewer tests run against `tests/fake_github.py`, a local stand-in for GitHub's contents
 API. It needs no sign-in and caches the way a phone browser did. For the first run, install

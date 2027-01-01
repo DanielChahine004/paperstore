@@ -516,3 +516,45 @@ def test_the_authors_version_keeps_its_marks_against_before(page, gh):
     assert before.locator(".rv-del").all_inner_texts() == ["large", "sensors."], "what the author's version drops, not what the supervisor's did"
     assert mine.locator(".rv-del").count() == 0 and before.locator(".rv-ins").count() == 0
     assert not page.errors
+
+
+def test_an_approval_survives_a_reload(page, gh):
+    open_review(page)
+    jump(page, 0)
+    button(page, "Approve").click()
+    wait_commits(page, gh, 1)
+    page.reload()
+    open_review(page)
+    assert page.locator("#panel .ptab", has_text="Review").inner_text() == "Review · 3"
+    jump(page, 0)
+    assert "Approved" in card(page).inner_text()
+    assert page.locator("#panel .rv-dot").nth(0).evaluate("e => e.classList.contains('approve')")
+    assert not page.errors
+
+
+def test_before_and_after_stand_one_under_the_other_in_full(page, gh):
+    """In the panel the two texts are stacked at every width, each at the panel's full width: nothing is cut or paired off."""
+    open_review(page)
+    jump(page, 0)
+    before, after, mid = (page.locator(sel).bounding_box() for sel in ("#panel .rv-box >> nth=0", "#panel .rv-box >> nth=1", "#panel .rv-mid"))
+    assert after["y"] >= before["y"] + before["height"]
+    assert abs(before["width"] - mid["width"]) <= 1 and abs(after["width"] - mid["width"]) <= 1
+    assert [t.strip().upper() for t in page.locator("#panel .rv-lbl").all_inner_texts()][:2] == ["BEFORE", "AFTER · TAP TO EDIT"]
+
+
+def test_a_redraw_keeps_the_focus_and_the_caret_in_the_box_being_typed_in(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 2)
+    tap(page, "Write a reply")
+    box = page.locator("#panel .rv-write textarea")
+    box.fill("half a thought")
+    box.evaluate("e => e.setSelectionRange(5, 6)")
+    y = mid_y(page)
+    page.wait_for_timeout(9000)   # the first poll records where the branch is
+    gh.their_study_edit(STUDY, DECISIONS, lambda d: d.update({"s-1": {**OLD, "action": "approve"}}))
+    page.wait_for_function("() => [...document.querySelectorAll('#panel .ptab')].some(t => t.textContent === 'Review · 3')", timeout=25000)
+    assert box.input_value() == "half a thought"
+    assert box.evaluate("e => e === document.activeElement && e.selectionStart === 5 && e.selectionEnd === 6")
+    assert mid_y(page) == y
+    assert not page.errors

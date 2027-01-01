@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review card: demo</title>
+<style>
+	html, body { height: 100%; }
+	body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #fbfaf7; color: #1c1c1a; }
+	@media (prefers-color-scheme: dark) { body { background: #161615; color: #ecebe6; } }
+	#host { box-sizing: border-box; height: 100dvh; max-width: 560px; margin: auto; padding: 10px 12px 6px; display: flex; flex-direction: column; gap: 6px; }
+	#note { margin: 0; font-size: 12px; opacity: .7; }
+	@media (min-width: 900px) { #host { max-width: 1000px; } }
+</style>
+</head>
+<body>
+<div id="host"><p id="note">Made-up data. Nothing is sent or kept: every choice ends in this page's memory. <span id="last"></span></p></div>
+<script src="review-card.js"></script>
+<script>
+// A host in one page: three made-up items of the three kinds a review of changes has, the choices kept in
+// memory, and a redraw every two seconds with the same data (the card must not lose what is typed).
+const ITEMS = [
+	{ id: "a", kind: "to_user", by: "Robin Vale", date: "31 Dec", title: "Robin wrote to you",
+		comment: "The check is a large part of this function, and it is about one model although it sits in general code.\n\nThat usually hints at a design problem: worth learning to spot.",
+		short: "A check for one model in general code often means a general check is missing somewhere else." },
+	{ id: "b", kind: "requested", by: "Robin Vale", date: "31 Dec", title: "Move the model check out of the general function",
+		comment: "Please move this check to the loader of that model, and refuse a painted finish on every surface that is not of the plain kind.",
+		before: "A check for one model sits in the general loader function.",
+		after: "That check is gone. Paint is now refused on every surface that is not of the plain kind.",
+		code: [{ file: "loader.cc", before: "// only this model reads the tables\nVALIDATE(surface.type() != Type::table || model == Model::table,\n         << \"surface '\" << surface.name() << \"' needs the table model\");",
+			after: "bool is_painted(Finish f)\n{\n    return f == Finish::front_painted || f == Finish::back_painted;\n}\n\nVALIDATE(!is_painted(finish) || surface.type() == Type::plain,\n         << \"painted finish on a surface that is not plain\");" }],
+		text: "Done: the check is gone from the general function. The loader now starts by refusing a painted finish on any surface that is not plain.",
+		text_label: "Reply to Robin", footer: "Posted by an assistant for the author" },
+	{ id: "c", kind: "ours", by: "Found by our checks", date: "", title: "Tell users that painted metal is now refused",
+		why: "Painted metal surfaces used to load without an error, although the library does not support them. A setup could now stop with an error, so the description should say so.",
+		text: "The model now refuses painted finishes on surfaces that are not plain. Painted metal surfaces used to load as painted reflectors.",
+		text_label: "New line in the description", footer: "Posted by an assistant for the author" },
+];
+const HUE = { to_user: "#e0a83a", requested: "#8aa2ff", ours: "#59b98a" };
+const D = {};   // item id -> { action, text, note }
+let cur = new URLSearchParams(location.search).get("item") || "a";
+const calls = [];
+const item = (id) => ITEMS.find((x) => x.id === id);
+const first = (name) => name.split(" ")[0];
+const { wordDiff, side } = ReviewCard;
+
+function view() {   // what the card is handed: built from scratch at every redraw
+	const x = item(cur), d = D[x.id] || {}, parts = [];
+	const own = d.text != null && d.text !== x.text;
+	if (x.kind === "to_user") {
+		parts.push({ label: `${first(x.by)} wrote`, text: x.comment });
+		if (x.short) parts.push({ label: "In short", text: x.short });
+		// the other person's words and an empty box: never a draft
+		parts.push({ label: "Your reply, in your own words", text: d.text || "",
+			edit: { key: "text", value: d.text || "", tap: "Write your reply", heading: "Your reply, in your own words", prompt: "Tap to write your reply. Nothing is drafted for you.", placeholder: "A line or two is plenty." } });
+	} else {
+		if (x.comment) parts.push({ label: `${first(x.by)} asked`, text: x.comment });
+		if (x.why) parts.push({ label: "Why", text: x.why });
+		if (x.before != null) parts.push({ row: [{ label: "Before", text: x.before, tone: "before" }, { label: "After", text: x.after, tone: "after" }] });
+		if (x.code) parts.push({ fold: "The code, before and after", parts: x.code.map((c) => (
+			{ row: [{ label: `${c.file}: before`, text: c.before, mono: true, tone: "before" }, { label: `${c.file}: after`, text: c.after, mono: true, tone: "after" }], stack: true })) });
+		parts.push({ label: own ? `${x.text_label}: your version` : x.text_label, text: own ? side(wordDiff(x.text, d.text), "after") : x.text, none: "Nothing: this text is not posted", footer: x.footer,
+			edit: { key: "text", value: d.text ?? x.text, tap: "Edit the text", heading: x.text_label } });
+		if (d.note) parts.push({ label: "You asked for", text: d.note });
+	}
+	const said = { approve: own ? "Approved with your edit" : "Approved", change: "Sent back for a change", no_reply: "No reply" }[d.action] || "";
+	return {
+		steps: ITEMS.map((y) => ({ id: y.id, title: y.title, state: D[y.id]?.action === "no_reply" ? "decline" : D[y.id]?.action || "" })),
+		current: cur,
+		item: { id: x.id, hue: HUE[x.kind], title: x.title,
+			head: { name: { to_user: `${first(x.by)}, to you`, requested: `Change ${first(x.by)} asked for`, ours: "Our own addition" }[x.kind], tag: [x.by, x.date].filter(Boolean).join(", ") },
+			parts, state: said,
+			save: x.kind === "to_user" ? "Use my reply" : "Save",
+			actions: x.kind === "to_user" ? [{ id: "no_reply", label: "No reply needed" }]
+				: [{ id: "change", label: "Ask for a change", note: { value: d.note || "", placeholder: "What should change?", field: "What should change?", needs: "Say what should change" } },
+					{ id: "approve", label: "✓ Approve", tone: "ok" }] },
+	};
+}
+
+const said = (...c) => { calls.push(c); document.getElementById("last").textContent = `Last: ${c[0]}(${c.slice(1).map((v) => JSON.stringify(v)).join(", ")})`; };
+const next = (id) => { const k = ITEMS.findIndex((x) => x.id === id); if (ITEMS[k + 1]) cur = ITEMS[k + 1].id; };
+const card = ReviewCard.create({ on: {
+	go: (id) => { said("go", id); cur = id; render(); },
+	decide: (id, action) => { said("decide", id, action); D[id] = { action, text: action === "no_reply" ? "" : D[id]?.text }; next(id); render(); },
+	ask: (id, note, action) => { said("ask", id, note, action); D[id] = { ...D[id], action, note }; render(); },
+	edit: (id, texts) => {
+		said("edit", id, texts);
+		if (item(id).kind === "to_user" && !texts.text) { card.el.querySelector("textarea").focus(); return false; }   // "Use my reply" needs one: what was typed stays
+		D[id] = { action: "approve", text: texts.text };   // an empty text is allowed: nothing is posted for it
+		render();
+	},
+} });
+function render() { card.update(view()); }
+function remount() {   // a host that redraws its whole page: the card comes off and goes back on
+	const host = document.getElementById("host");
+	card.el.remove();
+	host.append(card.el);
+	render();
+}
+document.getElementById("host").append(card.el);
+render();
+setInterval(render, 2000);
+window.demo = { card, render, remount, calls, D, ITEMS };
+</script>
+</body>
+</html>
