@@ -5,10 +5,13 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from paperstore import signin
 
+SUFFIX = "ezproxy.library.example.edu"         # a host-rewriting proxy's suffix
+LOGIN_HOST = "login.lib.example.edu"           # where it sends a lapsed session: not under the suffix
+PUBLISHER = "publisher-example-org." + SUFFIX
 LOGIN_PAGE = '<html><title>Sign in</title><form><input name="u"><input type="password" name="p"></form></html>'
 
 
@@ -17,6 +20,7 @@ class FakeLibrary:
 
     def __init__(self):
         self.signed_in = True
+        self.login_page = LOGIN_PAGE
         self.landing = (200, '<html><meta name="citation_title" content="t">'
                              '<meta name="citation_pdf_url" content="/paper.pdf"></html>')
         self.pdf = (200, b"")
@@ -37,6 +41,16 @@ class FakeLibrary:
             def do_GET(self):
                 lib.requests.append(self.path)
                 path = urlsplit(self.path).path
+                host = self.headers.get("Host", "").split(":")[0]
+                if host == LOGIN_HOST:
+                    return self.send(200, lib.login_page)
+                if host.endswith("." + SUFFIX):              # the rewriting proxy
+                    if not lib.signed_in:
+                        return self.send(302, "", Location=f"https://{LOGIN_HOST}/app/start")
+                    if path == "/":
+                        return self.send(200, "<html>doi.org</html>")
+                    if host == "doi-org." + SUFFIX:
+                        return self.send(302, "", Location=f"https://{PUBLISHER}/doi{path}")
                 if path == "/login":
                     if not lib.signed_in:
                         return self.send(200, LOGIN_PAGE)
@@ -59,31 +73,47 @@ class FakeLibrary:
         self.server.server_close()
 
 
-class _StayLocal(urllib.request.HTTPRedirectHandler):
-    """Follow redirects within this machine only; one that leaves it ends the chain there."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Hand every redirect back to _get."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlsplit(newurl).hostname != "127.0.0.1":
-            raise urllib.error.HTTPError(newurl, 200, "left the machine", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return None
 
 
-def _get(url: str) -> tuple[int, str, bytes]:
-    """(status, final address, body)."""
-    try:
-        with urllib.request.build_opener(_StayLocal).open(url, timeout=10) as r:
-            return r.status, r.geturl(), r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.geturl(), e.read()
+def _get(library: FakeLibrary, url: str) -> tuple[int, str, bytes]:
+    """(status, final address, body). Addresses under example.edu are served by the fake, under their own
+    Host name; a redirect anywhere else off this machine ends the chain there."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    for _ in range(10):
+        parts = urlsplit(url)
+        headers, target = {}, url
+        if parts.hostname.endswith(".example.edu"):
+            headers = {"Host": parts.hostname}
+            target = library.url + parts.path + ("?" + parts.query if parts.query else "")
+        elif parts.hostname != "127.0.0.1":
+            return 200, url, b""
+        try:
+            with opener.open(urllib.request.Request(target, headers=headers), timeout=10) as r:
+                return r.status, url, r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302):
+                return e.code, url, e.read()
+            url = urljoin(url, e.headers["Location"])
+    raise AssertionError("redirect loop")
 
 
 class FakeTab:
+    """The Tab double."""
+
+    def __init__(self, library: FakeLibrary):
+        self.library = library
+
     def load(self, url):
-        status, final, body = _get(url)
+        status, final, body = _get(self.library, url)
         return signin.Page(final, status, body.decode("utf-8", "replace"))
 
     def get(self, url, referer):
-        status, final, body = _get(url)
+        status, final, body = _get(self.library, url)
         return signin.Download(final, status, body)
 
 
@@ -100,4 +130,4 @@ class FakeBrowser:
 
     @contextlib.contextmanager
     def open(self, profile):
-        yield FakeTab()
+        yield FakeTab(self.library)

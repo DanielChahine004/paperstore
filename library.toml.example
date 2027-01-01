@@ -1,8 +1,18 @@
 # Copy to ~/.config/paperstore/library.toml and fill in.
 
-# Your library's sign-in prefix (EZproxy style). Take it from an off-campus link on your
-# library's website; {url} stays as it is.
+# Give exactly one of proxy and rewrite. Take it from an off-campus link on your library's website.
+
+# A sign-in prefix (EZproxy style); {url} stays as it is.
 proxy = "https://library.example.edu/login?url={url}"
+
+# A proxy that rewrites host names, if your off-campus addresses look like
+# https://publisher-example-org.ezproxy.library.example.edu/...: its suffix.
+# A publisher host that itself has a hyphen is refused.
+# rewrite = "ezproxy.library.example.edu"
+
+# Hosts the proxy sends you to when you are not signed in: landing on one means sign in again (exit 75).
+# Without it a password field or a sign-in path is looked for.
+# login_hosts = ["login.lib.example.edu"]
 
 # email = "you@example.org"   # sent to Unpaywall, which requires an address; without it that route is skipped
 # resolver = "https://resolver.example.edu/{doi}"   # opened instead of the proxy's doi.org page

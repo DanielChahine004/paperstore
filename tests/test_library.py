@@ -10,7 +10,7 @@ import urllib.request
 import pymupdf
 import pytest
 
-from fake_library import LOGIN_PAGE, FakeBrowser, FakeLibrary
+from fake_library import LOGIN_HOST, LOGIN_PAGE, SUFFIX, FakeBrowser, FakeLibrary
 from paperstore import library, records, signin
 from paperstore.cli import main
 
@@ -69,10 +69,10 @@ def pauses(monkeypatch):
     return slept
 
 
-def configure(home, lib, extra=""):
+def configure(home, lib, extra="", form=None):
     cfg = home / ".config" / "paperstore" / "library.toml"
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(f'proxy = "{lib.url}/login?url={{url}}"\n{extra}', encoding="utf-8")
+    cfg.write_text((form or f'proxy = "{lib.url}/login?url={{url}}"') + "\n" + extra, encoding="utf-8")
     signin.make_profile(signin.ProfileDir(home / ".local" / "share" / "paperstore" / "library-profile"))
 
 
@@ -286,14 +286,99 @@ def test_library_login_when_nobody_signs_in(home, lib, capsys):
     ("https://elsewhere.example.org/document/1", None),
 ])
 def test_publisher_rules(url, want):
-    assert library.rule_pdf_url(url, "login.ezproxy.library.example.edu") == want
+    assert library.rule_pdf_url(url, SUFFIX) == want
 
 
 def test_unrewritten_meta_link_goes_through_the_proxy():
     page = signin.Page("https://link-springer-com.ezproxy.library.example.edu/article/10.5555/a", 200,
                        '<meta name="citation_pdf_url" content="https://link.springer.com/content/pdf/10.5555/a.pdf">')
-    assert library.pdf_url(page, "login.ezproxy.library.example.edu", "Invented Press") == \
+    assert library.pdf_url(page, a_config(proxy=f"https://login.{SUFFIX}/login?url={{url}}"), "Invented Press") == \
         "https://link-springer-com.ezproxy.library.example.edu/content/pdf/10.5555/a.pdf"
+
+
+# ---- a host-rewriting proxy -------------------------------------------------------------------
+
+REWRITE = f'rewrite = "{SUFFIX}"'
+NAMED_LOGIN = f'login_hosts = ["{LOGIN_HOST}"]\n'
+SSO_PAGE = "<html><title>Welcome</title><p>choose your account</p></html>"   # no password field, no telling path
+
+
+def a_config(**settings):
+    """A Config with a made-up profile."""
+    return library.Config(profile=signin.ProfileDir(pathlib.Path("p")), **settings)
+
+
+@pytest.mark.parametrize("url, want", [
+    ("https://doi.org/10.5555/a(1)", f"https://doi-org.{SUFFIX}/10.5555/a(1)"),
+    ("http://ieeexplore.ieee.org/stamp/x.jsp?a=1&b=2", f"https://ieeexplore-ieee-org.{SUFFIX}/stamp/x.jsp?a=1&b=2"),
+    ("https://doi.org/", f"https://doi-org.{SUFFIX}/"),
+])
+def test_rewrite_puts_the_host_under_the_suffix(url, want):
+    assert a_config(rewrite=SUFFIX).through_proxy(url) == want
+
+
+@pytest.mark.parametrize("url", ["https://my-publisher.example.org/a", "https://publisher.example.org:8443/a"])
+def test_a_host_the_rewrite_cannot_express_is_refused_not_guessed(url):
+    with pytest.raises(SystemExit, match="publisher.example.org"):
+        a_config(rewrite=SUFFIX).through_proxy(url)
+
+
+@pytest.mark.parametrize("text, cause", [
+    (f'proxy = "https://l.example.edu/login?url={{url}}"\nrewrite = "{SUFFIX}"', "both proxy and rewrite"),
+    ("email = 'a@example.org'", "neither proxy nor rewrite"),
+    (f'rewrite = "https://{SUFFIX}/"', "rewrite is"),
+    ('rewrite = ""', "rewrite is"),
+    (f'rewrite = "{SUFFIX}"\nlogin_hosts = "{LOGIN_HOST}"', "login_hosts is"),
+    (f'rewrite = "{SUFFIX}"\nlogin_hosts = ["https://{LOGIN_HOST}/x"]', "login_hosts is"),
+])
+def test_proxy_forms_that_are_refused(home, web, store, capsys, text, cause):
+    cfg = home / ".config" / "paperstore" / "library.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(text)
+    code, _, _ = run(store, capsys, "add", DOI, "--library")
+    assert "library.toml" in str(code) and cause in str(code)
+
+
+def test_rewrite_route_files_a_pdf(home, lib, web, pauses, store, capsys):
+    configure(home, lib, NAMED_LOGIN, REWRITE)
+    # a meta link left pointing at the publisher goes back under the suffix (the fake serves it only there)
+    lib.landing = (200, '<meta name="citation_title" content="t">'
+                        '<meta name="citation_pdf_url" content="https://publisher.example.org/paper.pdf">')
+    code, out, err = run(store, capsys, "add", DOI, "--library")
+    assert code == 0, err
+    assert "via the library" in out and (store / "Roe2026.pdf").read_bytes() == PAPER
+    assert lib.requests == ["/" + DOI, "/doi/" + DOI, "/paper.pdf"]
+
+
+@pytest.mark.parametrize("extra, page, code", [
+    (NAMED_LOGIN, SSO_PAGE, 75),
+    (NAMED_LOGIN, '<meta name="citation_title" content="sign in">', 75),       # a named host beats an article look
+    ("", LOGIN_PAGE, 75),                                                     # unnamed: a password field tells
+    ("", SSO_PAGE, 77),                                                       # unnamed and nothing tells
+])
+def test_rewrite_lapsed_sign_in(home, lib, web, pauses, store, capsys, extra, page, code):
+    configure(home, lib, extra, REWRITE)
+    lib.signed_in, lib.login_page = False, page
+    got, _, err = run(store, capsys, "add", DOI, "--library")
+    assert (got, LOGIN_HOST in err) == (code, True), err
+    assert saved(store) == {"references.bib": b""}
+    assert run(None, capsys, "library-login", "--check")[0] == 75
+
+
+def test_named_login_host_as_the_pdf_answer(home, lib, web, pauses, store, capsys):
+    configure(home, lib, NAMED_LOGIN, REWRITE)
+    lib.landing = (200, f'<meta name="citation_pdf_url" content="https://{LOGIN_HOST}/app/start">')
+    lib.login_page = SSO_PAGE
+    assert run(store, capsys, "add", DOI, "--library")[0] == 75
+
+
+def test_rewrite_library_login(home, lib, capsys):
+    configure(home, lib, NAMED_LOGIN, REWRITE)
+    lib.signed_in = False
+    code, out, _ = run(None, capsys, "library-login")
+    assert code == 0 and "signed in" in out
+    assert lib.browser.windows == [(f"https://doi-org.{SUFFIX}/", 600)]
+    assert run(None, capsys, "library-login", "--check")[0] == 0
 
 
 # ---- --help and unknown options act on nothing ------------------------------------------------

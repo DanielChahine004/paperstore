@@ -51,7 +51,9 @@ volume and first page, agree with the record (an entry can excuse a field with
     paperstore library-login --check       # exit 0 signed in, 75 not
 
 Open copies are tried first (arXiv, PubMed Central, Unpaywall, OpenAlex), then your library's
-proxy. Copy `library.toml.example` to `~/.config/paperstore/library.toml` and fill it in; the
+proxy. Copy `library.toml.example` to `~/.config/paperstore/library.toml` and fill it in: either
+`proxy` (a `login?url={url}` prefix) or `rewrite` (the suffix of a proxy that serves
+`publisher-example-org.<suffix>`), and `login_hosts` if signing in happens on another host. The
 browser needs Playwright (`pip install playwright && playwright install chromium`), and the
 library route needs Linux or macOS. You sign in yourself; paperstore never sees a password or
 cookie. The profile folder holds your session: keep it out of repositories and backups.

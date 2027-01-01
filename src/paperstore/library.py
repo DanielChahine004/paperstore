@@ -32,6 +32,9 @@ REFUSED_STATUS = (401, 403, 429, 503)
 BLOCK_MARKERS = ("captcha", "are you a robot", "access denied", "request rejected", "unusual traffic", "just a moment...")
 SIGN_IN_PATH = re.compile(r"/(login|signin|sign-in|sso|saml2?|oauth2?|idp)\b", re.I)
 EXAMPLE = '''    proxy = "https://library.example.edu/login?url={url}"   # your library's sign-in prefix
+    # or, instead of proxy, for a proxy that rewrites host names:
+    # rewrite = "ezproxy.library.example.edu"
+    # login_hosts = ["login.lib.example.edu"]   # landing here means the sign-in has lapsed
     # email = "you@example.org"        # your address, sent to Unpaywall, which requires one
     # resolver = "https://.../{doi}"   # opened instead of the proxy's doi.org page
     # profile = "~/.local/share/paperstore/library-profile"
@@ -54,20 +57,34 @@ class Refused(Exception):
 class Config:
     """library.toml."""
 
-    proxy: str
     profile: signin.ProfileDir
+    proxy: str | None = None        # a sign-in prefix holding {url}; exactly one of proxy and rewrite
+    rewrite: str | None = None      # the suffix of a proxy that serves a-b-org.<suffix> for a.b.org
+    login_hosts: tuple[str, ...] = ()
     resolver: str | None = None
     email: str | None = None
     browser_python: str | None = None
 
     def through_proxy(self, url: str) -> str:
         """url behind the library's sign-in."""
-        return self.proxy.format(url=url)
+        if self.proxy:
+            return self.proxy.format(url=url)
+        parts = urlsplit(url)
+        # a rewriting proxy's spelling of a hyphen or a port is not known here, so neither is guessed
+        if "-" in parts.hostname or parts.port:
+            raise SystemExit(f"cannot rewrite {parts.netloc} for the proxy: a host with a hyphen or a port is not handled")
+        return urlunsplit(parts._replace(scheme="https", netloc=parts.hostname.replace(".", "-") + "." + self.rewrite))
 
     @property
-    def proxy_host(self) -> str:
-        """The proxy's host."""
-        return urlsplit(self.proxy).hostname or ""
+    def proxy_suffix(self) -> str:
+        """What the proxy appends to the hosts it rewrites."""
+        return self.rewrite or (urlsplit(self.proxy).hostname or "").removeprefix("login.")
+
+    def at_sign_in(self, url: str) -> bool:
+        """Whether url is the proxy's own login address or on a host the config names for signing in."""
+        parts = urlsplit(url)
+        own = (self.rewrite, f"login.{self.rewrite}") if self.rewrite else (urlsplit(self.proxy).hostname,)
+        return parts.hostname in self.login_hosts or parts.hostname in own and parts.path.rstrip("/").endswith("/login")
 
 
 def config_path() -> Path:
@@ -86,15 +103,39 @@ def load_config() -> Config:
     if not path.exists():
         raise SystemExit(f"--library needs a library: write {path} with\n{EXAMPLE}")
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = set(data) - set(Config.__dataclass_fields__)
-    proxy = data.get("proxy", "")
-    if unknown or "{url}" not in proxy or not proxy.startswith(("https://", "http://")):
-        problem = f"unknown setting(s) {', '.join(sorted(unknown))}" if unknown else "no proxy = \"https://...{url}\" line"
+    problem = _config_problem(data)
+    if problem:
         raise SystemExit(f"{path}: {problem}; it takes\n{EXAMPLE}")
-    if "resolver" in data and "{doi}" not in data["resolver"]:
-        raise SystemExit(f"{path}: resolver has no {{doi}}")
+    data["login_hosts"] = tuple(h.lower() for h in data.get("login_hosts", ()))
+    if "rewrite" in data:
+        data["rewrite"] = data["rewrite"].lower()
     profile = Path(data.pop("profile", _data_dir() / "library-profile")).expanduser()
     return Config(profile=signin.ProfileDir(profile), **data)
+
+
+def _is_host_name(text: object) -> bool:
+    """Whether text is a bare host name: no scheme, port or path."""
+    return isinstance(text, str) and bool(re.fullmatch(r"[\w-]+(\.[\w-]+)+", text))
+
+
+def _config_problem(data: dict) -> str | None:
+    """Why library.toml cannot be used, or None."""
+    unknown = set(data) - set(Config.__dataclass_fields__)
+    if unknown:
+        return f"unknown setting(s) {', '.join(sorted(unknown))}"
+    if ("proxy" in data) == ("rewrite" in data):
+        return ("both proxy and rewrite are set" if "proxy" in data else "neither proxy nor rewrite is set") + ": give one"
+    proxy = data.get("proxy")
+    if "proxy" in data and not (isinstance(proxy, str) and "{url}" in proxy and proxy.startswith(("https://", "http://"))):
+        return 'proxy is not a "https://...{url}" address'
+    if "rewrite" in data and not _is_host_name(data["rewrite"]):
+        return "rewrite is not a bare host suffix"
+    hosts = data.get("login_hosts", [])
+    if not isinstance(hosts, list) or not all(map(_is_host_name, hosts)):
+        return "login_hosts is not a list of bare host names"
+    if "resolver" in data and "{doi}" not in data["resolver"]:
+        return "resolver has no {doi}"
+    return None
 
 
 # ---- open copies -----------------------------------------------------------------------------
@@ -160,10 +201,9 @@ OPEN_ROUTES = (("arXiv", _arxiv), ("PubMed Central", _pmc), ("Unpaywall", _unpay
 
 # ---- the library -----------------------------------------------------------------------------
 
-def _publisher_host(host: str, proxy_host: str) -> str:
+def _publisher_host(host: str, proxy_suffix: str) -> str:
     """The host with a rewriting proxy's suffix removed and dots as hyphens, as such proxies write them."""
-    suffix = "." + proxy_host.removeprefix("login.")
-    return host.removesuffix(suffix).replace(".", "-")
+    return host.removesuffix("." + proxy_suffix).replace(".", "-")
 
 
 def _is_host(host: str, domain: str) -> bool:
@@ -183,10 +223,10 @@ PUBLISHERS = (
 )
 
 
-def rule_pdf_url(url: str, proxy_host: str) -> str | None:
+def rule_pdf_url(url: str, proxy_suffix: str) -> str | None:
     """The PDF address a publisher's rule gives for an article page, or None."""
     parts = urlsplit(url)
-    host = _publisher_host(parts.hostname or "", proxy_host)
+    host = _publisher_host(parts.hostname or "", proxy_suffix)
     for domain, path, target in PUBLISHERS:
         m = re.search(path, parts.path)
         if m and _is_host(host, domain):
@@ -222,12 +262,11 @@ class _Read(HTMLParser):
         self._in_title = False
 
 
-def _check_signed_in(url: str, read: _Read, article: bool, proxy_host: str) -> None:
-    """Expired if this is the proxy's or a single sign-on page. An article page may carry a
-    hidden sign-in form of its own, so only the proxy's login address overrides being one."""
+def _check_signed_in(url: str, read: _Read, article: bool, cfg: Config) -> None:
+    """Expired if this is the proxy's or a single sign-on page. An article page may carry a hidden
+    sign-in form of its own, so only a known sign-in address overrides being one."""
     parts = urlsplit(url)
-    at_proxy_login = parts.hostname == proxy_host and parts.path.rstrip("/").endswith("/login")
-    if at_proxy_login or not article and (read.password or SIGN_IN_PATH.search(parts.path)):
+    if cfg.at_sign_in(url) or not article and (read.password or SIGN_IN_PATH.search(parts.path)):
         raise signin.Expired(f"the library sign-in has lapsed (sent to {parts.hostname}); run paperstore library-login")
 
 
@@ -237,12 +276,12 @@ def _blocked(status: int, html: str) -> bool:
     return status in REFUSED_STATUS or any(m in low for m in BLOCK_MARKERS)
 
 
-def pdf_url(page: signin.Page, proxy_host: str, publisher: str) -> str:
+def pdf_url(page: signin.Page, cfg: Config, publisher: str) -> str:
     """The PDF address for a landing page: its citation_pdf_url, else the publisher's rule."""
     read = _Read(page.html)
-    rule = rule_pdf_url(page.url, proxy_host)
+    rule = rule_pdf_url(page.url, cfg.proxy_suffix)
     article = bool(read.citation or rule)
-    _check_signed_in(page.url, read, article, proxy_host)
+    _check_signed_in(page.url, read, article, cfg)
     host = urlsplit(page.url).hostname
     who = f"{publisher} at {host}"
     if page.status == 404:
@@ -257,18 +296,18 @@ def pdf_url(page: signin.Page, proxy_host: str, publisher: str) -> str:
     url = urljoin(page.url, meta)
     # a rewriting proxy leaves some meta links pointing at the publisher, outside the sign-in
     at, to = urlsplit(page.url), urlsplit(url)
-    if at.hostname != to.hostname and _publisher_host(at.hostname, proxy_host) == _publisher_host(to.hostname, proxy_host):
+    if at.hostname != to.hostname and _publisher_host(at.hostname, cfg.proxy_suffix) == _publisher_host(to.hostname, cfg.proxy_suffix):
         url = urlunsplit(to._replace(scheme=at.scheme, netloc=at.netloc))
     return url
 
 
-def _downloaded(got: signin.Download, proxy_host: str, publisher: str) -> bytes:
+def _downloaded(got: signin.Download, cfg: Config, publisher: str) -> bytes:
     """The PDF's bytes, or why what came back is not one."""
     if got.body.startswith(b"%PDF-"):
         return got.body
     html = got.body.decode("utf-8", "replace")
     read = _Read(html)
-    _check_signed_in(got.url, read, bool(read.citation), proxy_host)
+    _check_signed_in(got.url, read, bool(read.citation), cfg)
     who = f"{publisher} at {urlsplit(got.url).hostname}"
     if got.status == 404:
         raise Refused(Refused.NO_COPY, f"{who} has no PDF there (HTTP 404)")
@@ -308,8 +347,8 @@ def _from_library(doi: str, cfg: Config, publisher: str) -> bytes:
     try:
         with _paced(), browser.open(cfg.profile) as tab:
             page = tab.load(start)
-            got = tab.get(pdf_url(page, cfg.proxy_host, publisher), page.url)
-            return _downloaded(got, cfg.proxy_host, publisher)
+            got = tab.get(pdf_url(page, cfg, publisher), page.url)
+            return _downloaded(got, cfg, publisher)
     except signin.PageError as e:
         raise Refused(Refused.NO_COPY, str(e)) from e
 
@@ -396,7 +435,7 @@ def login(cfg: Config, check_only: bool) -> None:
 
     def reached_doi_org(page: signin.Page) -> bool:
         """Signed in, the proxy passes the probe through to doi.org, rewritten or not."""
-        return _is_host(_publisher_host(urlsplit(page.url).hostname or "", cfg.proxy_host), "doi.org")
+        return _is_host(_publisher_host(urlsplit(page.url).hostname or "", cfg.proxy_suffix), "doi.org")
 
     try:
         signin.session(browser, cfg.profile, probe, reached_doi_org)
