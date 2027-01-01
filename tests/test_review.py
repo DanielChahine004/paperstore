@@ -82,9 +82,11 @@ def browser():
         b.close()
 
 
-def open_page(browser, gh, width=390, height=844, url=None):
-    ctx = browser.new_context(viewport={"width": width, "height": height})
+def open_page(browser, gh, width=390, height=844, url=None, touch=False, init=None):
+    ctx = browser.new_context(viewport={"width": width, "height": height}, has_touch=touch)
     ctx.add_init_script("localStorage.setItem('ps.token', 'fake')")
+    if init:
+        ctx.add_init_script(init)
     pg = ctx.new_page()
     pg.errors = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
@@ -558,3 +560,139 @@ def test_a_redraw_keeps_the_focus_and_the_caret_in_the_box_being_typed_in(page, 
     assert box.evaluate("e => e === document.activeElement && e.selectionStart === 5 && e.selectionEnd === 6")
     assert mid_y(page) == y
     assert not page.errors
+
+
+def test_a_deploy_waits_only_while_something_is_written(page, gh):
+    """live.js reloads the viewer after a deploy unless window.liveBusy() says the person is in the middle of something."""
+    open_review(page)
+    busy = lambda: page.evaluate("window.liveBusy()")
+    jump(page, 1)
+    assert busy() is False
+    tap(page, "Write a reply")
+    page.locator("#panel .rv-write textarea").fill("half a thought")
+    assert busy() is True
+    jump(page, 0)
+    assert busy() is True, "the draft of another item is still held"
+    jump(page, 1)
+    button(page, "Cancel").click()
+    assert busy() is False
+    button(page, "Comment").click()
+    page.locator("#panel textarea").fill("a note")
+    assert busy() is True
+    assert not page.errors
+
+
+def press_in_view(page, name):
+    """Press a box of the middle where it already shows: locator.click() would scroll it into view first."""
+    box, area = page.locator(f"#panel .rv-box[aria-label='{name}']").bounding_box(), page.locator("#panel .rv-mid").bounding_box()
+    top, bottom = max(box["y"], area["y"]), min(box["y"] + box["height"], area["y"] + area["height"])
+    assert bottom - top > 4, f"the {name} box is in view"
+    page.mouse.click(box["x"] + box["width"] / 2, (top + bottom) / 2)
+
+
+def place_after_a_moment(page):
+    page.wait_for_timeout(300)
+    return mid_y(page)
+
+
+@pytest.mark.parametrize("y", [150, 250])
+def test_the_place_is_kept_when_a_comment_is_begun_and_left(page, gh, y):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 0)
+    scroll_mid(page, y)
+    button(page, "Comment").click()
+    assert place_after_a_moment(page) == y
+    button(page, "Cancel").click()
+    assert place_after_a_moment(page) == y
+    assert not page.errors
+
+
+def test_the_place_is_kept_when_the_after_box_is_tapped(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 0)
+    scroll_mid(page, 607)
+    press_in_view(page, "Edit the text")
+    page.locator("#panel .rv-write textarea").wait_for()
+    assert place_after_a_moment(page) == 607
+    assert not page.errors
+
+
+def test_the_place_is_kept_when_a_reply_is_begun_at_the_end(page, gh):
+    make_long(page, gh)
+    open_review(page)
+    jump(page, 0)
+    end = page.locator("#panel .rv-mid").evaluate("e => e.scrollHeight - e.clientHeight")
+    scroll_mid(page, end)
+    press_in_view(page, "Write a reply")
+    page.locator("#panel .rv-write textarea").wait_for()
+    assert place_after_a_moment(page) == end
+    assert not page.errors
+
+
+@pytest.mark.parametrize("left_by", ["dots", "tab", "save-fails", "save-succeeds"])
+def test_on_touch_a_box_the_person_left_does_not_take_the_focus_back(browser, gh, left_by):
+    """A focus that comes back by itself reopens a phone's keyboard."""
+    page = open_page(browser, gh, touch=True)
+    open_review(page)
+    dot = lambda k: page.locator("#panel .rv-dot").nth(k)
+    at = lambda k: page.wait_for_function(f"() => document.querySelector('#panel .rv-of').textContent.trim() === '{k + 1} of 5'", timeout=5000)
+    k = 4 if left_by == "save-succeeds" else 1   # the last item stays on the card once saved
+    dot(k).tap()
+    at(k)
+    page.locator("#panel .rv-box[aria-label='Write a reply']").tap()
+    box = page.locator("#panel .rv-write textarea")
+    box.fill("Agreed, thanks.")
+    assert box.evaluate("e => e === document.activeElement")
+    page.evaluate("() => { window.refocused = 0; document.addEventListener('focusin', (e) => { if (e.target.tagName === 'TEXTAREA') window.refocused++; }); }")
+    if left_by == "dots":
+        dot(2).tap()
+        at(2)
+        dot(1).tap()
+        at(1)
+    elif left_by == "tab":
+        page.locator("#panel .ptab", has_text="Checks").tap()
+        page.locator("#panel .checks").wait_for()
+        page.locator("#panel .ptab", has_text="Review").tap()
+        page.locator("#panel .rv").wait_for()
+    else:
+        if left_by == "save-fails":
+            page.route("**/contents/**", lambda r: r.fulfill(status=500, body="{}") if r.request.method == "PUT" else r.fallback())
+        button(page, "Save").tap()
+        if left_by == "save-fails":
+            page.locator("#toast", has_text="Not saved").wait_for(timeout=5000)
+        else:
+            wait_commits(page, gh, 1)
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.refocused") == 0
+    assert page.evaluate("document.activeElement.tagName") != "TEXTAREA"
+    if left_by != "save-succeeds":
+        assert box.input_value() == "Agreed, thanks.", "what was typed is kept"
+    assert not page.errors
+
+
+HOLD = """(() => {   // keeps back the PDF worker's page text while window.hold is set: the poll then waits between reading and redrawing
+    const post = Worker.prototype.postMessage;
+    window.held = [];
+    Worker.prototype.postMessage = function (m, ...rest) {
+        if (window.hold && m?.action === "GetTextContent") window.held.push(() => post.call(this, m, ...rest));
+        else post.call(this, m, ...rest);
+    };
+})();"""
+
+
+def test_save_on_an_item_a_poll_has_just_removed_says_not_saved(browser, gh):
+    page = open_page(browser, gh, init=HOLD)
+    open_review(page)
+    jump(page, 1)
+    tap(page, "Write a reply")
+    page.locator("#panel .rv-write textarea").fill("Agreed, thanks.")
+    page.wait_for_timeout(9000)   # the first poll records where the branch is
+    page.evaluate("window.hold = true")
+    gh.their_study_edit(STUDY, ITEMS, lambda d: d.update(items=[x for x in d["items"] if x["id"] != "s-2"]))
+    page.wait_for_function("() => window.held.length > 0", timeout=25000)   # the list is read, the card not yet redrawn
+    button(page, "Save").click()
+    page.locator("#toast", has_text="Not saved").wait_for(timeout=5000)
+    assert page.locator("#panel .rv-write textarea").input_value() == "Agreed, thanks."
+    assert not gh.commits and not page.errors

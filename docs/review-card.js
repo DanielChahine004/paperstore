@@ -60,6 +60,7 @@
  * them on .rv to match its page. The card takes its type from the page around it.
  * Height: .rv fills a column flex box and scrolls its middle; in any other box it grows.
  *
+ * card.writing() says whether any item, shown or not, still holds what the person is writing.
  * ReviewCard.wordDiff(a, b) gives [[kind, words]] of b against a; ReviewCard.side(segs, "before" |
  * "after") keeps one side of them; ReviewCard.css is the style text.
  */
@@ -194,9 +195,12 @@ function create(opts = {}) {
 		const t = e.target;
 		if (t !== S.want) return;
 		S.sel = [t.selectionStart, t.selectionEnd];
-		// the person left the box, or a redraw took it off the page for a moment? Only the first forgets it.
-		setTimeout(() => { if (S.want === t && t.isConnected && document.activeElement !== t && document.hasFocus()) S.want = null; });
+		// the person left the box, or a redraw took it off the page for a moment? A redraw has given the focus back
+		// (settle) before this runs; a box still without it was left.
+		setTimeout(() => { if (S.want === t && document.activeElement !== t && document.hasFocus()) S.want = null; });
 	});
+	// a tap on a control leaves the box at once: the host may redraw before the line above has run
+	el.addEventListener("click", (e) => { if (e.target.closest("button, summary, [role=button]")) S.want = null; }, true);
 	el.addEventListener("input", () => { if (S.flash) { S.flash = ""; draw(); } });
 
 	function place(name, node) {
@@ -265,6 +269,7 @@ function create(opts = {}) {
 		d.which = key;
 		S.flash = "";
 		changed();
+		keepPlace();
 		d.boxes[key].focus();
 		S.midY = mid.scrollTop;   // the focus may have scrolled the box into view: that is where the middle now is
 	}
@@ -327,6 +332,7 @@ function create(opts = {}) {
 				S.drafts.set(x.id, { note: ta, action: a });
 				S.flash = "";
 				changed();
+				keepPlace();
 				ta.focus();
 				S.midY = mid.scrollTop;
 			}, { disabled: wait || a.disabled || null, title: a.title || null }))));
@@ -373,11 +379,16 @@ function create(opts = {}) {
 		});
 	}
 
+	// a host that moves the card sends the middle to the top: back to where it was (before a focus() scrolls from there)
+	function keepPlace() {
+		if (mid.scrollTop !== S.midY) mid.scrollTop = S.midY;
+	}
+
 	// After a host moved the card (a whole redraw takes it off the page and puts it back), the middle is
 	// where it was and the box being typed in has the focus and the caret again.
 	function settle() {
 		if (!el.isConnected) return;
-		if (mid.scrollTop !== S.midY) mid.scrollTop = S.midY;
+		keepPlace();
 		const t = S.want, at = document.activeElement;
 		if (t && t.isConnected && at !== t && (!at || at === document.body)) {
 			t.focus({ preventScroll: true });
@@ -393,6 +404,7 @@ function create(opts = {}) {
 			if (mid.scrollTop > 0) S.midY = mid.scrollTop;
 			const at = document.activeElement;
 			if (at && at.tagName === "TEXTAREA" && el.contains(at)) { S.want = at; S.sel = [at.selectionStart, at.selectionEnd]; }
+			else if (at && at !== document.body) S.want = null;   // the person is somewhere else
 		}
 		S.view = view;
 		draw();
@@ -400,7 +412,8 @@ function create(opts = {}) {
 	}
 
 	const mode = (id) => { const d = S.drafts.get(id); return d?.boxes ? "boxes" : d?.note ? "note" : ""; };   // what the person is writing on an item
-	return { el, update, settle, mode, version: VERSION };
+	const writing = () => S.drafts.size > 0;
+	return { el, update, settle, mode, writing, version: VERSION };
 }
 
 root.ReviewCard = { version: VERSION, css: CSS, create, wordDiff, side };

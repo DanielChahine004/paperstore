@@ -3,7 +3,7 @@
 // Same files as the paperstore CLI: references.bib, <Key>.pdf, thumbs/<Key>.jpg,
 // annotations/<Key>.json. Views: #/ library, #/claims, #/<Key>[/<claim id>], and #/<Key>/p<page>/<quote> (a quote
 // opened from elsewhere at its page and highlighted, with nothing saved: the explainer videos' sources link here).
-import "./review-card.js?v=35";   // the Review tab's card (globalThis.ReviewCard): display and input only
+import "./review-card.js?v=36";   // the Review tab's card (globalThis.ReviewCard): display and input only
 import * as pdfjs from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
@@ -503,7 +503,7 @@ async function flush(key) {
 }
 addEventListener("beforeunload", (e) => { if (S.study?.rv?.saving || Object.values(pending).some((q) => q.saving || q.patches.size)) e.preventDefault(); });
 // live.js holds a reload of a new version while the reader is in the middle of something
-window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing || !!R?.edit || !!S.study?.rv?.saving || !!S.study?.rv?.drafts.size;
+window.liveBusy = () => Object.values(pending).some((q) => q.saving || q.patches.size) || !!document.querySelector("dialog[open]") || S.boxing || !!R?.edit || !!S.study?.rv?.saving || !!S.study?.rv?.card?.writing();
 async function removeNote(key, id) {
 	try { await saveNotes(key, (list) => list.filter((x) => x.id !== id), `${key}: delete claim ${id}`); refreshReader(); }
 	catch (e) { toast(e.message, 5000); }
@@ -1644,7 +1644,13 @@ function saveEdit(x, texts) {   // Save on the boxes written in: only what diffe
 function reviewPanel() {
 	const st = S.study, items = st.review;
 	if (!items.length) return el("p", { class: "empty" }, "No suggestion or comment is open.");
-	const x = reviewItem(), d = st.decisions[x.id], by = (id) => S.study.review.find((y) => y.id === id);
+	const x = reviewItem(), d = st.decisions[x.id];
+	const listed = (id, save) => {   // a poll may have dropped the item from the list while its card still shows it
+		const y = S.study.review.find((z) => z.id === id);
+		if (y) return save(y);
+		toast("Not saved: the item is no longer on the review list", 6000);
+		return false;
+	};
 	st.rv.cur = x.id;
 	const lost = R.rvFound ? items.filter((y) => y.page != null && !R.rvFound.has(y.id)).length : 0;
 	const where = x.page == null ? "Not in the PDF (commented out or removed)" : R.rvFound && !R.rvFound.has(x.id) ? `Not found on this draft's page ${x.page}`
@@ -1652,9 +1658,9 @@ function reviewPanel() {
 	const state = d ? `${SAID[d.action] || d.action}${d.note ? `: ${d.note}` : ""}` : "";
 	st.rv.card ??= globalThis.ReviewCard.create({ on: {
 		go: (id) => goReview(id),
-		decide: (id, action) => decide(by(id), action, ""),
-		ask: (id, note, action) => decide(by(id), action, note),
-		edit: (id, texts) => saveEdit(by(id), texts),
+		decide: (id, action) => listed(id, (y) => decide(y, action, "")),
+		ask: (id, note, action) => listed(id, (y) => decide(y, action, note)),
+		edit: (id, texts) => listed(id, (y) => saveEdit(y, texts)),
 		say: (text) => toast(text),
 		change: () => { if (R?.study) drawStudyPanel(); },
 	} });
