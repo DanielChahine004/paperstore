@@ -11,7 +11,7 @@ proxy = "https://library.example.edu/login?url={url}"
 # rewrite = "ezproxy.library.example.edu"
 
 # Hosts the proxy sends you to when you are not signed in: landing on one means sign in again (exit 75).
-# Without it a password field or a sign-in path is looked for.
+# Without it only the proxy's own login page is known; another sign-in host reads as exit 77.
 # login_hosts = ["login.lib.example.edu"]
 
 # email = "you@example.org"   # sent to Unpaywall, which requires an address; without it that route is skipped

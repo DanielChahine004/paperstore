@@ -11,7 +11,9 @@
                               to keep the PDFs in that folder instead of beside the bib
     .paperstore/              local cache (page text), never committed
 """
+import contextlib
 import json
+import os
 import secrets
 import subprocess
 import tomllib
@@ -33,6 +35,19 @@ class Store:
         cfg = self.root / "paperstore.toml"
         self.config = tomllib.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else {}
         self.pdf_dir = self.root / self.config.get("pdfs", "")
+
+    @contextlib.contextmanager
+    def lock(self):
+        """Hold the store against other paperstore writers, from reading the bibliography to saving it."""
+        self.cache.mkdir(exist_ok=True)
+        with open(self.cache / "lock", "a+b") as f:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX)
+            yield
 
     def pdf_path(self, key):
         """Where key's PDF belongs."""

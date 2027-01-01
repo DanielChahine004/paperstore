@@ -62,7 +62,9 @@ One DOI per call, library fetches at least 5 s apart, and a refusal or bot check
 attempt: follow your library's and the publisher's terms. The publisher's PDF is found from the
 page's `citation_pdf_url`, else from a rule for IEEE Xplore, ScienceDirect, Springer, IOP or
 Wiley (AIP only by the former). Exit codes: 0 filed; 75 sign in again; 76 no copy on any route;
-77 publisher refused or no rule for it; 78 the file is not the paper. A refusal saves nothing.
+77 publisher refused or no rule for it; 78 the file is not the paper; 79 something could not be
+reached. A refusal saves nothing. Requests name paperstore and its version (the browser sends its own
+User-Agent), and one file is capped at 150 MB and 180 s.
 
 ## Pointers: citing from anywhere else
 

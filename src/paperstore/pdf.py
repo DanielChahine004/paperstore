@@ -44,13 +44,20 @@ def pages_text(path, cache_dir):
     return pages
 
 
-def identity_problem(path, entry, cache_dir):
+# a reference list's heading, or its first numbered item
+REFERENCES = re.compile(r"^\s*(?:(?:\d+\.?\s*)?(?:references|bibliography)\s*$|\[1\]\s)", re.I | re.M)
+
+
+def identity_problem(path, entry, cache_dir, fetched=False):
     """Why this PDF may not be the entry's paper, or None: its first two pages must carry
-    the DOI or the start of the title."""
+    the DOI or the start of the title. A `fetched` file was chosen by no person, so what its
+    reference list says does not count: citing a paper is not being it."""
     pages = pages_text(path, cache_dir)
     if not pages:
         return f"{path.name}: no pages"
     head = "\n".join(pages[:2])
+    if fetched:
+        head = REFERENCES.split(head)[0]
     if not head.strip():
         return f"{path.name}: no text layer on its first pages (a scan?); cannot check it is {entry.key}"
     if entry.doi and norm(entry.doi) in norm(head):

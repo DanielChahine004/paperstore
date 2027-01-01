@@ -25,6 +25,7 @@ class FakeLibrary:
                              '<meta name="citation_pdf_url" content="/paper.pdf"></html>')
         self.pdf = (200, b"")
         self.requests = []
+        self.redirect = None                   # where /doi/ sends when its status is a redirect
         lib = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -59,7 +60,8 @@ class FakeLibrary:
                         target = target.replace("https://doi.org/", lib.url + "/doi/")
                     return self.send(302, "", Location=target)
                 if path.startswith("/doi/"):
-                    return self.send(*lib.landing)
+                    extra = {"Location": lib.redirect} if lib.redirect else {}
+                    return self.send(*lib.landing, **extra)
                 if path == "/paper.pdf":
                     return self.send(*lib.pdf)
                 self.send(404, "none")
@@ -95,7 +97,9 @@ def _get(library: FakeLibrary, url: str) -> tuple[int, str, bytes]:
         try:
             with opener.open(urllib.request.Request(target, headers=headers), timeout=10) as r:
                 return r.status, url, r.read()
-        except urllib.error.HTTPError as e:
+        except urllib.error.URLError as e:
+            if not isinstance(e, urllib.error.HTTPError):
+                raise signin.PageError(str(e.reason)) from e        # as the real browser reports it
             if e.code not in (301, 302):
                 return e.code, url, e.read()
             url = urljoin(url, e.headers["Location"])
@@ -129,5 +133,5 @@ class FakeBrowser:
         return True
 
     @contextlib.contextmanager
-    def open(self, profile):
+    def open(self, profile, trusted=()):
         yield FakeTab(self.library)

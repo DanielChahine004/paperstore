@@ -42,7 +42,7 @@ def lib(monkeypatch):
     f = FakeLibrary()
     f.pdf = (200, PAPER)
     f.browser = FakeBrowser(f)
-    monkeypatch.setattr(signin, "PlaywrightBrowser", lambda python=None: f.browser)
+    monkeypatch.setattr(signin, "PlaywrightBrowser", lambda *a: f.browser)
     yield f
     f.stop()
 
@@ -156,7 +156,7 @@ def test_library_route_files_a_pdf(home, lib, web, pauses, store, capsys):
 
 @pytest.mark.parametrize("change, code, cause", [
     (dict(signed_in=False), 75, "library-login"),
-    (dict(pdf=(200, LOGIN_PAGE.encode())), 75, "library-login"),
+    (dict(pdf=(200, LOGIN_PAGE.encode())), 78, "not a PDF"),
     (dict(pdf=(200, b"<html>an abstract</html>")), 78, "not a PDF"),
     (dict(pdf=(200, b"%PDF-1.4 broken")), 78, "cannot be read"),
     (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "neither the DOI nor the title"),
@@ -353,8 +353,8 @@ def test_rewrite_route_files_a_pdf(home, lib, web, pauses, store, capsys):
 @pytest.mark.parametrize("extra, page, code", [
     (NAMED_LOGIN, SSO_PAGE, 75),
     (NAMED_LOGIN, '<meta name="citation_title" content="sign in">', 75),       # a named host beats an article look
-    ("", LOGIN_PAGE, 75),                                                     # unnamed: a password field tells
-    ("", SSO_PAGE, 77),                                                       # unnamed and nothing tells
+    ("", LOGIN_PAGE, 77),                                                     # unnamed: not taken for lapsed
+    ("", SSO_PAGE, 77),
 ])
 def test_rewrite_lapsed_sign_in(home, lib, web, pauses, store, capsys, extra, page, code):
     configure(home, lib, extra, REWRITE)

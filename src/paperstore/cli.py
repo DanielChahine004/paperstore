@@ -31,6 +31,7 @@ What check holds:
   - every annotation names an entry, and every quote is still found on its page
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -76,18 +77,36 @@ def _bare_doi(text):
     return re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", text.strip(), flags=re.I)
 
 
+@contextlib.contextmanager
+def _staging(s):
+    """A scratch folder inside the store's cache, gone on leaving."""
+    s.cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=s.cache) as tmp:
+        yield Path(tmp)
+
+
 def _file_pdf(s, e, src, force=False):
-    """Copy src in as the entry's PDF, with its thumbnail; exit if it is not that paper."""
-    if not src.read_bytes().startswith(b"%PDF"):
-        sys.exit(f"{src} is not a PDF")
+    """Copy src in as the entry's PDF, with its thumbnail. Everything is checked in a scratch folder
+    first, so a refused file leaves nothing behind and replaces nothing."""
     dest = s.pdf_path(e.key)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dest)
-    problem = pdf.identity_problem(dest, e, s.cache)
-    if problem and not force:
-        dest.unlink()
-        sys.exit(problem + "\nnot added; check the file, or pass --force if it is right")
-    pdf.thumbnail(dest, s.thumbs / f"{e.key}.jpg")
+    if dest.exists() and dest.resolve() != src.resolve():
+        sys.exit(f"{s.pdf_field(e.key)} already exists: not replaced")
+    with _staging(s) as tmp:
+        staged, thumb = tmp / f"{e.key}.pdf", tmp / "thumb.jpg"
+        shutil.copyfile(src, staged)
+        if not staged.read_bytes().startswith(b"%PDF"):
+            sys.exit(f"{src} is not a PDF")
+        try:
+            problem = pdf.identity_problem(staged, e, tmp)
+            pdf.thumbnail(staged, thumb)
+        except (RuntimeError, ValueError, IndexError) as err:      # what a broken file raises
+            sys.exit(f"{src} cannot be read as a PDF ({err}): not added")
+        if problem and not force:
+            sys.exit(problem + "\nnot added; check the file, or pass --force if it is right")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        s.thumbs.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, dest)
+        os.replace(thumb, s.thumbs / f"{e.key}.jpg")
 
 
 def _library_config(args):
@@ -99,78 +118,122 @@ def _library_config(args):
     return library.load_config()
 
 
-def _fetch_and_file(s, e, doi, cfg, record):
-    """Fetch the entry's PDF and file it; on a refusal say why on stderr and exit with its code."""
-    s.cache.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=s.cache) as tmp:
-        try:
-            path, route = library.fetch(e, doi, cfg, record.get("publisher", "the publisher"), Path(tmp),
-                                        lambda line: print(line, flush=True))
-        except signin.Expired as err:
-            print(err.cause, file=sys.stderr)
-            raise
-        except library.Refused as err:
-            print(err, file=sys.stderr)
-            sys.exit(err.code)
-        except signin.SetupError as err:
-            sys.exit(str(err))
-        _file_pdf(s, e, path)
-    print(f"filed {s.pdf_field(e.key)} via {route}")
+def _fetch(s, e, doi, cfg, record, folder):
+    """The entry's PDF, fetched into folder, and its route; on a refusal say why on stderr and exit
+    with its code."""
+    try:
+        return library.fetch(e, doi, cfg, record.get("publisher", "the publisher"), folder,
+                             lambda line: print(line, flush=True))
+    except signin.Expired as err:
+        print(err.cause, file=sys.stderr)
+        sys.exit(err.EXIT)
+    except library.Refused as err:
+        print(err, file=sys.stderr)
+        sys.exit(err.code)
+    except signin.SetupError as err:
+        sys.exit(str(err))
+
+
+def _refuse_known(s, doi):
+    """Exit if an entry already has this DOI."""
+    key = next((e.key for e in s.entries if e.doi == doi.lower()), None)
+    if key:
+        sys.exit(f"{doi} is already in references.bib as {key} (a PDF for it: paperstore attach {key})")
+
+
+def _new_key(s, c, asked):
+    """The key a new entry gets in the store as it is now: the one asked for, if it can be, else one
+    made from the record."""
+    taken = [e.key for e in s.entries]
+    if asked is None:
+        return records.make_key(c, taken)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", asked):
+        sys.exit(f"--key {asked!r}: a key is letters, digits, - and _ only")
+    if asked.lower() in {k.lower() for k in taken}:
+        sys.exit(f"--key {asked}: references.bib already has that key")
+    return asked
 
 
 def cmd_add(s, args):
     cfg = _library_config(args)
     doi = _bare_doi(args.doi)
-    recs = s.records()
-    if any(e.doi == doi.lower() for e in s.entries):
-        key = next(e.key for e in s.entries if e.doi == doi.lower())
-        sys.exit(f"{doi} is already in references.bib as {key} (a PDF for it: paperstore attach {key})")
-    c = recs.get(doi.lower()) or records.fetch(doi)
-    recs[doi.lower()] = c
-    key = args.key or records.make_key(c, [e.key for e in s.entries])
+    _refuse_known(s, doi)                           # both refusals come before anything is fetched
+    if args.key:
+        _new_key(s, {}, args.key)
+    c = s.records().get(doi.lower()) or records.fetch(doi)
+    key = _new_key(s, c, args.key)
     with_pdf = args.pdf or cfg
-    e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
+    if with_pdf and s.pdf_path(key).exists() and not (args.pdf and Path(args.pdf).resolve() == s.pdf_path(key).resolve()):
+        sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
+    with _staging(s) as tmp:
+        src = Path(args.pdf) if args.pdf else None
+        if cfg:
+            src, route = _fetch(s, records.make_entry(key, c), doi, cfg, c, tmp)
+        with s.lock():
+            s.load()                                # others may have written while we fetched
+            _refuse_known(s, doi)
+            key = _new_key(s, c, args.key)
+            e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
+            if src:
+                _file_pdf(s, e, src, args.force)
+            s.entries = bib.insert(s.entries, e)
+            s.save()
+            s.save_records({**s.records(), doi.lower(): c})
     if cfg:
-        _fetch_and_file(s, e, doi, cfg, c)
-    elif args.pdf:
-        _file_pdf(s, e, Path(args.pdf), args.force)
-    s.entries = bib.insert(s.entries, e)
-    s.save()
-    s.save_records(recs)
+        print(f"filed {s.pdf_field(key)} via {route}")
     print(f"added {key}: {c.get('title', '')}" + ("" if with_pdf else "  (no PDF yet: save it as " + s.pdf_field(key) + ")"))
     print(e.raw)
 
 
-def cmd_attach(s, args):
-    cfg = _library_config(args)
-    doi = _bare_doi(args.paper)
+def _entry_without_pdf(s, paper):
+    """The entry that paper (a key or DOI) names, if it still lacks a PDF."""
+    doi = _bare_doi(paper)
     if doi.startswith("10."):
         e = next((e for e in s.entries if e.doi == doi.lower()), None)
         if e is None:
             sys.exit(f"no entry with DOI {doi} in references.bib (a new paper: paperstore add)")
     else:
-        e = s.entry(args.paper)
+        e = s.entry(paper)
     old = s.pdf(e)
-    if (old and old.exists()) or s.pdf_path(e.key).exists():
+    if old and old.is_file():
         sys.exit(f"{e.key} already has a PDF")
-    field = s.pdf_field(e.key)
+    return e
+
+
+def cmd_attach(s, args):
+    cfg = _library_config(args)
+    e = _entry_without_pdf(s, args.paper)
+    # a file given from its own place in the store is taken as it is
+    own = args.pdf and Path(args.pdf).resolve() == s.pdf_path(e.key).resolve()
+    if s.pdf_path(e.key).exists() and not own:
+        sys.exit(f"{e.key} already has a PDF")
+    if cfg and not e.doi:
+        sys.exit(f"{e.key} has no DOI to fetch by: use --pdf")
+    with _staging(s) as tmp:
+        src = Path(args.pdf) if args.pdf else None
+        if cfg:
+            src, route = _fetch(s, e, e.doi, cfg, s.records().get(e.doi, {}), tmp)
+        with s.lock():
+            s.load()                                # others may have written while we fetched
+            e = _entry_without_pdf(s, e.key)
+            field = s.pdf_field(e.key)
+            bib.set_field(e, "file", field)         # raises before anything is filed
+            _file_pdf(s, e, src, args.force)
+            s.save()
     if cfg:
-        if not e.doi:
-            sys.exit(f"{e.key} has no DOI to fetch by: use --pdf")
-        _fetch_and_file(s, e, e.doi, cfg, s.records().get(e.doi, {}))
-    else:
-        _file_pdf(s, e, Path(args.pdf), args.force)
-    bib.set_field(e, "file", field)
-    s.save()
+        print(f"filed {field} via {route}")
     print(f"attached {field} to {e.key}" + ("  (now remove its nopdf field)" if "nopdf" in e.fields else ""))
 
 
 def cmd_library_login(args):
     try:
         library.login(library.load_config(), args.check)
+    except library.Refused as err:
+        print(err, file=sys.stderr)
+        sys.exit(err.code)
     except signin.Expired as err:
         print(err.cause, file=sys.stderr)
-        raise
+        sys.exit(err.EXIT)
     except signin.SetupError as err:
         sys.exit(str(err))
     print("signed in to the library")
@@ -601,7 +664,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     library_help = ("fetch the PDF: open copies, then your library (exit 0 filed, 75 sign in again, 76 no copy, "
-                    "77 publisher refused, 78 not the paper)")
+                    "77 publisher refused, 78 not the paper, 79 unreachable)")
     force_help = "file the PDF even if its first pages do not show the DOI or title"
 
     # allow_abbrev=False: these commands act, so a mistyped option is refused, not guessed at

@@ -6,26 +6,35 @@ switch, because sign-in pages refuse an automated browser), and the session stay
 The folder is therefore a credential: mode 700, never in a repository, a store or a backup.
 
 Nothing here knows about papers; another tool can use it (ProfileDir, make_profile, Browser,
-PlaywrightBrowser, session, Expired). The browser library is optional: Playwright, in the Python given
+PlaywrightBrowser, session, Expired, url_problem). The browser library is optional: Playwright, in the Python given
 to PlaywrightBrowser (default: this one).
 """
 from __future__ import annotations
 
 import base64
 import contextlib
+import inspect
+import ipaddress
 import json
 import os
+import queue
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, ContextManager, Iterator, NewType, Protocol
+from typing import Callable, ContextManager, Iterator, NewType, Protocol, Sequence
+from urllib.parse import urlsplit
 
 ProfileDir = NewType("ProfileDir", Path)
 Seconds = NewType("Seconds", float)
 
 SIGN_IN_TIMEOUT = Seconds(600.0)
+DRIVER_SECONDS = Seconds(300.0)        # the longest the driver is waited on for one answer
+MAX_BYTES = 150_000_000                # the largest file taken from anywhere
+MAX_SECONDS = Seconds(180.0)           # the longest one download may take in all
 INSTALL = "pip install playwright && playwright install chromium"
 
 
@@ -37,13 +46,17 @@ class PageError(Exception):
     """A page did not load or a download failed (network, not a refusal by the site)."""
 
 
-class Expired(SystemExit):
-    """The profile is not signed in. Left uncaught it exits with EXIT; `cause` says what showed it."""
+class Refused_address(PageError):
+    """An address that will not be fetched."""
+
+
+class Expired(Exception):
+    """The profile is not signed in; `cause` says what showed it, and a command should exit with EXIT."""
 
     EXIT = 75
 
     def __init__(self, cause: str):
-        super().__init__(self.EXIT)
+        super().__init__(cause)
         self.cause = cause
 
 
@@ -67,9 +80,9 @@ class Download:
 
 @dataclass(frozen=True)
 class Session:
-    """Proof that the profile is signed in: the address the check ended at."""
+    """Proof that the profile is signed in: the host the check ended at (an address can carry a token)."""
 
-    url: str
+    host: str
 
 
 class Tab(Protocol):
@@ -88,17 +101,40 @@ class Browser(Protocol):
     def sign_in(self, profile: ProfileDir, url: str, timeout_s: Seconds) -> bool:
         """Show a window at url and wait until it is closed; False if it had to be closed at the timeout."""
 
-    def open(self, profile: ProfileDir) -> ContextManager[Tab]:
-        """A session without a window on the profile."""
+    def open(self, profile: ProfileDir, trusted: Sequence[str] = ()) -> ContextManager[Tab]:
+        """A session without a window on the profile. It goes only to public web addresses and to the
+        `trusted` hosts (a name, or .suffix), checked at every redirect."""
 
 
-def make_profile(profile: ProfileDir) -> None:
-    """The profile folder, readable by its owner alone, set to keep session cookies between launches."""
-    for folder in (profile, *profile.parents):
-        for marker in (".git", "references.bib"):
-            if (folder / marker).exists():
-                raise SetupError(f"the profile {profile} is a credential and {folder} holds {marker}: "
-                                 "put it outside every repository and store")
+def is_public(host: str) -> bool:
+    """False if host is, or resolves to, a private, loopback or otherwise local address."""
+    import ipaddress
+    import socket
+    try:
+        found = socket.getaddrinfo(host, None)
+    except OSError:
+        return True             # a name that does not resolve reaches nothing: the request will say so
+    return all(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in found)
+
+
+def url_problem(url: str, trusted=()):
+    """Why url, taken from a page or a service, will not be fetched, or None."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or not host:
+        return f"refused address: {parts.scheme or 'no'} scheme, only http and https are fetched"
+    if any(host == t or t.startswith(".") and host.endswith(t) for t in trusted):
+        return None
+    if not is_public(host):
+        return f"refused address: {host} is not a public host"
+    return None
+
+
+def make_profile(profile: ProfileDir, forbidden: Sequence[str] = (".git",)) -> ProfileDir:
+    """Create the profile folder, readable by its owner alone and set to keep session cookies between
+    launches; returns its resolved path. `forbidden` names what no folder above it may hold."""
+    profile = _outside(profile, forbidden)
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(profile, 0o700)
     # Chromium drops session cookies when it closes unless it is to restore the last session,
@@ -108,56 +144,132 @@ def make_profile(profile: ProfileDir) -> None:
     data.setdefault("session", {})["restore_on_startup"] = 1
     prefs.parent.mkdir(mode=0o700, exist_ok=True)
     prefs.write_text(json.dumps(data), encoding="utf-8")
+    return profile
 
 
-def session(browser: Browser, profile: ProfileDir, url: str, signed_in: Callable[[Page], bool]) -> Session:
-    """Load url on the profile; the Session if signed_in accepts the page, else Expired."""
+def check_profile(profile: ProfileDir, forbidden: Sequence[str] = (".git",)) -> ProfileDir:
+    """The resolved profile, if it is still where a credential may be and private; before every use."""
+    profile = _outside(profile, forbidden)
     if not profile.is_dir():
         raise Expired("not signed in (no profile yet)")
-    with browser.open(profile) as tab:
+    if profile.stat().st_mode & 0o077:
+        raise SetupError(f"the profile {profile} is a credential that others can read: chmod 700 it")
+    return profile
+
+
+def _outside(profile: ProfileDir, forbidden: Sequence[str]) -> ProfileDir:
+    """profile with links and relative parts resolved, refused under a folder holding a forbidden name."""
+    real = ProfileDir(Path(profile).resolve())
+    for folder in (real, *real.parents):
+        for marker in forbidden:
+            if (folder / marker).exists():
+                raise SetupError(f"the profile {real} is a credential and {folder} holds {marker}: put it elsewhere")
+    return real
+
+
+def session(browser: Browser, profile: ProfileDir, url: str, signed_in: Callable[[Page], bool],
+            trusted: Sequence[str] = (), forbidden: Sequence[str] = (".git",)) -> Session:
+    """Load url on the profile; the Session if signed_in accepts the page, else Expired."""
+    profile = check_profile(profile, forbidden)
+    with browser.open(profile, [*trusted, urlsplit(url).hostname]) as tab:
         page = tab.load(url)
+    host = urlsplit(page.url).hostname or ""
     if not signed_in(page):
-        raise Expired(f"not signed in (the check ended at {page.url.split('?')[0]})")
-    return Session(page.url)
+        raise Expired(f"not signed in (the check ended at {host}, HTTP {page.status})")
+    return Session(host)
 
 
 # ---- the real browser ------------------------------------------------------------------------
 
-# Run by the browser Python: one JSON command per line in, one JSON answer per line out.
-DRIVER = r"""
-import sys, json, base64
+# Run by the browser Python: one JSON command per line in, one JSON answer per line out. Each page or
+# file is taken by a navigation whose every request is paused (DevTools Fetch), so each redirect's
+# address is checked and a file is read in pieces against the caps.
+_SCRIPT = r"""
+import sys, json, base64, re, time
 from playwright.sync_api import sync_playwright, Error
 profile = sys.argv[1]
+
+def host_only(text):
+    return re.sub(r"[a-z]+://([^/\s\"'?#;]+)\S*", r"\1", text)
+
 with sync_playwright() as p:
     if profile == "--executable":
         print(json.dumps(p.chromium.executable_path))
         sys.exit(0)
-    b = p.chromium.launch(channel="chromium")
-    agent = b.new_page().evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
-    b.close()
-    c = p.chromium.launch_persistent_context(profile, headless=True, channel="chromium", user_agent=agent)
-    pg = c.new_page()
+    c = p.chromium.launch_persistent_context(profile, headless=True, channel="chromium")
     print(json.dumps({"ready": True}), flush=True)
     for line in sys.stdin:
         a = json.loads(line)
+        pg = c.new_page()
+        cdp = c.new_cdp_session(pg)
+        seen, got = [], {}
+        main = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+
+        def paused(e):
+            rid, url = e["requestId"], e["request"]["url"]
+            status = e.get("responseStatusCode")
+            try:
+                if status is None and "responseErrorReason" not in e:
+                    problem = url_problem(url, a["trusted"])
+                    if problem:
+                        got["refused"] = problem
+                        cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                        return
+                elif a["op"] == "get" and e["frameId"] == main and status is not None and not 300 <= status < 400:
+                    stream = cdp.send("Fetch.takeResponseBodyAsStream", {"requestId": rid})["stream"]
+                    body, start = bytearray(), time.monotonic()
+                    while True:
+                        piece = cdp.send("IO.read", {"handle": stream, "size": 65536})
+                        data = piece["data"]
+                        body += base64.b64decode(data) if piece.get("base64Encoded") else data.encode()
+                        if len(body) > a["max_bytes"]:
+                            got["failed"] = "the file is larger than %d bytes" % a["max_bytes"]
+                            break
+                        if time.monotonic() - start > a["max_seconds"]:
+                            got["failed"] = "the download took longer than %d s" % a["max_seconds"]
+                            break
+                        if piece["eof"]:
+                            got["file"] = {"url": url, "status": status, "body": base64.b64encode(body).decode()}
+                            break
+                    cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "Aborted"})
+                    return
+                cdp.send("Fetch.continueRequest", {"requestId": rid})
+            except Error as err:
+                got.setdefault("failed", str(err).splitlines()[0])
+
+        cdp.on("Fetch.requestPaused", paused)
+        stages = ["Request", "Response"] if a["op"] == "get" else ["Request"]
+        cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document", "requestStage": s} for s in stages]})
+        pg.on("response", lambda r: seen.append(r.status) if r.request.is_navigation_request() and r.frame == pg.main_frame else None)
+        failed = None
         try:
+            pg.goto(a["url"], wait_until="load", timeout=a["max_seconds"] * 1000, referer=a.get("referer"))
             if a["op"] == "load":
-                seen = []
-                pg.on("response", lambda r: seen.append(r) if r.request.is_navigation_request() and r.frame == pg.main_frame else None)
-                pg.goto(a["url"], wait_until="load", timeout=60000)
                 try:                                  # script and meta-refresh redirects
                     pg.wait_for_load_state("networkidle", timeout=15000)
                 except Error:
                     pass                              # a page that never goes quiet is read as it is
-                out = {"url": pg.url, "status": seen[-1].status, "html": pg.content()}
+        except Error as err:
+            failed = str(err).splitlines()[0]
+        try:
+            if "refused" in got:
+                out = {"error": got["refused"], "refused": True}
+            elif "file" in got:
+                out = got["file"]
+            elif "failed" in got or failed or a["op"] == "get":
+                out = {"error": host_only(got.get("failed") or failed or "no file came")}
             else:
-                r = c.request.get(a["url"], headers={"Referer": a["referer"]}, timeout=120000)
-                out = {"url": r.url, "status": r.status, "body": base64.b64encode(r.body()).decode()}
-        except Error as e:
-            out = {"error": str(e).splitlines()[0]}
+                html = pg.content()
+                out = {"url": pg.url, "status": seen[-1], "html": html}
+                if len(html) > a["max_bytes"]:
+                    out = {"error": "the page is larger than %d bytes" % a["max_bytes"]}
+        except Error as err:
+            out = {"error": host_only(str(err).splitlines()[0])}
+        pg.close()
         print(json.dumps(out), flush=True)
     c.close()
 """
+DRIVER = inspect.getsource(is_public) + inspect.getsource(url_problem) + _SCRIPT
 
 
 class _DriverTab:
@@ -167,20 +279,21 @@ class _DriverTab:
         self._ask = ask
 
     def load(self, url: str) -> Page:
-        """Open url in the driver's page."""
+        """Open url in the driver."""
         return Page(**self._ask({"op": "load", "url": url}))
 
     def get(self, url: str, referer: str) -> Download:
-        """Download url through the driver's context."""
+        """Download url through the driver."""
         out = self._ask({"op": "get", "url": url, "referer": referer})
         return Download(out["url"], out["status"], base64.b64decode(out["body"]))
 
 
 class PlaywrightBrowser:
-    """The Playwright Chromium, driven from `python` (default: this one)."""
+    """The Playwright Chromium, driven from `python` (default: this one). `python_setting` says, in an
+    error, where the caller's user names that Python."""
 
-    def __init__(self, python: str | None = None):
-        self.python = python or sys.executable
+    def __init__(self, python: str | None = None, python_setting: str = "the caller's Python setting"):
+        self.python, self.python_setting = python or sys.executable, python_setting
 
     def _check_python(self) -> None:
         """SetupError unless the browser Python runs and has Playwright."""
@@ -189,8 +302,8 @@ class PlaywrightBrowser:
         except (OSError, subprocess.SubprocessError) as e:
             raise SetupError(f"cannot run the browser Python {self.python}: {type(e).__name__}") from e
         if not has:
-            raise SetupError(f"no Playwright in {self.python}: {INSTALL} (or name a Python that has it, "
-                             "browser_python in library.toml)")
+            raise SetupError(f"no Playwright in {self.python}: {INSTALL} "
+                             f"(or name a Python that has it: {self.python_setting})")
 
     def sign_in(self, profile: ProfileDir, url: str, timeout_s: Seconds) -> bool:
         """Start the browser as a plain program at url and wait for its window to close."""
@@ -229,16 +342,29 @@ class PlaywrightBrowser:
         return True
 
     @contextlib.contextmanager
-    def open(self, profile: ProfileDir) -> Iterator[Tab]:
+    def open(self, profile: ProfileDir, trusted: Sequence[str] = ()) -> Iterator[Tab]:
         """A headless session on the profile, closed on leaving."""
         self._check_python()
         with tempfile.TemporaryFile("w+") as errors:
             proc = subprocess.Popen([self.python, "-c", DRIVER, str(profile)], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8")
+            lines: queue.Queue[str] = queue.Queue()
+
+            def read() -> None:
+                """Queue the driver's lines, and an empty one when it ends."""
+                for line in proc.stdout:
+                    lines.put(line)
+                lines.put("")
+
+            threading.Thread(target=read, daemon=True).start()
 
             def answer() -> dict:
-                """The driver's next line; SetupError with its stderr if it died."""
-                line = proc.stdout.readline()
+                """The driver's next line; SetupError if it died or stayed silent."""
+                try:
+                    line = lines.get(timeout=DRIVER_SECONDS)
+                except queue.Empty:
+                    proc.kill()
+                    raise SetupError(f"the browser gave no answer in {DRIVER_SECONDS:.0f} s") from None
                 if not line:
                     proc.wait()
                     errors.seek(0)
@@ -247,12 +373,13 @@ class PlaywrightBrowser:
                 return json.loads(line)
 
             def ask(command: dict) -> dict:
-                """Send one command; PageError if the page or download failed."""
-                proc.stdin.write(json.dumps(command) + "\n")
+                """Send one command with the limits; PageError if the page or download failed."""
+                proc.stdin.write(json.dumps({**command, "trusted": list(trusted), "max_bytes": MAX_BYTES,
+                                             "max_seconds": MAX_SECONDS}) + "\n")
                 proc.stdin.flush()
                 out = answer()
                 if "error" in out:
-                    raise PageError(out["error"])
+                    raise (Refused_address if out.get("refused") else PageError)(out["error"])
                 return out
 
             try:

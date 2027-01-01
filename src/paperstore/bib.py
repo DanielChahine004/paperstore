@@ -42,12 +42,13 @@ def _close(text, i):
     raise ValueError("unbalanced braces")
 
 
-def _fields(body):
-    out, i = {}, 0
+def _spans(body):
+    """(name, value, where the value starts, where it ends) of each field of an entry's body."""
+    i = 0
     while True:
         m = re.compile(r"\s*,?\s*([A-Za-z][\w.-]*)\s*=\s*").match(body, i)
         if not m:
-            return out
+            return
         name, i = m.group(1).lower(), m.end()
         if i < len(body) and body[i] == "{":
             j = _close(body, i)
@@ -58,8 +59,12 @@ def _fields(body):
         else:
             j = re.compile(r"[^,}\s]*").match(body, i).end()
             value = body[i:j]
-        out[name] = value
+        yield name, value, i, j
         i = j
+
+
+def _fields(body):
+    return {name: value for name, value, _, _ in _spans(body)}
 
 
 def parse(text):
@@ -91,7 +96,12 @@ def set_field(entry, name, value):
     """Give the entry this field, changing only that line of its source text."""
     line = f"{name} = {{{value}}}"
     if name in entry.fields:
-        entry.raw = re.sub(rf"\b{name}\s*=\s*\{{[^{{}}]*\}}", lambda m: line, entry.raw, count=1, flags=re.I)
+        start = re.match(r"@\w+\s*\{\s*[^,\s]+\s*,", entry.raw).end()
+        where = [(i, j) for n, _, i, j in _spans(entry.raw[start:-1]) if n == name]
+        if not where:
+            raise ValueError(f"{entry.key}: cannot find its {name} field to replace")
+        i, j = where[-1]
+        entry.raw = entry.raw[:start + i] + "{" + value + "}" + entry.raw[start + j:]
     else:
         entry.raw = entry.raw[:-1].rstrip().rstrip(",") + f",\n  {line}\n}}"
     entry.fields[name] = value

@@ -9,16 +9,18 @@ import json
 import re
 import unicodedata
 import urllib.request
+from importlib.metadata import version
 
 from .bib import Entry, plain
 
 KEEP = ("type", "title", "container-title", "volume", "issue", "page", "article-number", "issued",
         "published-print", "published-online", "author", "publisher", "version", "ISSN", "ISBN", "DOI", "URL")
+USER_AGENT = "paperstore/" + version("paperstore")      # every plain request says who it is
 
 
 def fetch(doi):
     req = urllib.request.Request(f"https://doi.org/{doi}", headers={
-        "Accept": "application/vnd.citationstyles.csl+json", "User-Agent": "paperstore/0.1"})
+        "Accept": "application/vnd.citationstyles.csl+json", "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as r:
         c = json.loads(r.read())
     return {k: c[k] for k in KEEP if k in c}

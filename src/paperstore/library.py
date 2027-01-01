@@ -2,8 +2,9 @@
 
 One DOI per call. Open copies come from arXiv, PubMed Central (through Europe PMC), Unpaywall and
 OpenAlex. The library route opens the DOI through the library's proxy in the signed-in profile
-(signin.py) and downloads the publisher's PDF; library fetches are at least PAUSE apart, and a
-refusal or block page ends the attempt without a retry. A file is handed back only if it is a PDF
+(signin.py) and downloads the publisher's PDF; library visits are at least PAUSE apart. No address
+is asked twice; a 429 or a block page ends the attempt, and a host that answers 403 is left alone.
+Addresses taken from services and pages must be public web ones, and downloads are capped. A file is handed back only if it is a PDF
 whose first pages show the DOI or title. The config is the user's (config_path()), never the repo's.
 """
 from __future__ import annotations
@@ -25,12 +26,13 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from . import pdf, signin
 from .bib import Entry
+from .records import USER_AGENT
 
 PAUSE = signin.Seconds(5.0)
-BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-REFUSED_STATUS = (401, 403, 429, 503)
+MAX_BYTES, MAX_SECONDS = signin.MAX_BYTES, signin.MAX_SECONDS
+REFUSED_STATUS = (403, 429)
+FORBIDDEN = (".git", "references.bib")          # no repository or store above the profile
 BLOCK_MARKERS = ("captcha", "are you a robot", "access denied", "request rejected", "unusual traffic", "just a moment...")
-SIGN_IN_PATH = re.compile(r"/(login|signin|sign-in|sso|saml2?|oauth2?|idp)\b", re.I)
 EXAMPLE = '''    proxy = "https://library.example.edu/login?url={url}"   # your library's sign-in prefix
     # or, instead of proxy, for a proxy that rewrites host names:
     # rewrite = "ezproxy.library.example.edu"
@@ -44,7 +46,7 @@ EXAMPLE = '''    proxy = "https://library.example.edu/login?url={url}"   # your 
 class Refused(Exception):
     """No file: `code` is the exit status, the message one line saying why."""
 
-    NO_COPY, PUBLISHER, NOT_THE_PAPER = 76, 77, 78
+    NO_COPY, PUBLISHER, NOT_THE_PAPER, UNREACHABLE = 76, 77, 78, 79
 
     def __init__(self, code: int, cause: str):
         super().__init__(" ".join(cause.split()))
@@ -68,17 +70,24 @@ class Config:
     def through_proxy(self, url: str) -> str:
         """url behind the library's sign-in."""
         if self.proxy:
-            return self.proxy.format(url=url)
+            return self.proxy.replace("{url}", url)
         parts = urlsplit(url)
         # a rewriting proxy's spelling of a hyphen or a port is not known here, so neither is guessed
         if "-" in parts.hostname or parts.port:
-            raise SystemExit(f"cannot rewrite {parts.netloc} for the proxy: a host with a hyphen or a port is not handled")
+            raise SystemExit(f"cannot rewrite {parts.hostname} for the proxy: a host with a hyphen or a port is not handled")
         return urlunsplit(parts._replace(scheme="https", netloc=parts.hostname.replace(".", "-") + "." + self.rewrite))
 
     @property
     def proxy_suffix(self) -> str:
         """What the proxy appends to the hosts it rewrites."""
         return self.rewrite or (urlsplit(self.proxy).hostname or "").removeprefix("login.")
+
+    @property
+    def trusted(self) -> list[str]:
+        """The hosts the user named, which need not be public."""
+        named = [urlsplit(u).hostname for u in (self.proxy, self.resolver) if u]
+        under = [self.rewrite, "." + self.rewrite] if self.rewrite else []
+        return [h for h in (*named, *under, *self.login_hosts) if h]
 
     def at_sign_in(self, url: str) -> bool:
         """Whether url is the proxy's own login address or on a host the config names for signing in."""
@@ -102,7 +111,10 @@ def load_config() -> Config:
     path = config_path()
     if not path.exists():
         raise SystemExit(f"--library needs a library: write {path} with\n{EXAMPLE}")
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise SystemExit(f"{path}: not valid TOML ({e})") from e
     problem = _config_problem(data)
     if problem:
         raise SystemExit(f"{path}: {problem}; it takes\n{EXAMPLE}")
@@ -123,10 +135,15 @@ def _config_problem(data: dict) -> str | None:
     unknown = set(data) - set(Config.__dataclass_fields__)
     if unknown:
         return f"unknown setting(s) {', '.join(sorted(unknown))}"
+    for name in ("proxy", "rewrite", "profile", "resolver", "email", "browser_python"):
+        if name in data and not isinstance(data[name], str):
+            return f"{name} is not a string"
+    if "profile" in data and not Path(data["profile"]).expanduser().is_absolute():
+        return "profile is not an absolute path (a relative one moves with the folder you are in)"
     if ("proxy" in data) == ("rewrite" in data):
         return ("both proxy and rewrite are set" if "proxy" in data else "neither proxy nor rewrite is set") + ": give one"
     proxy = data.get("proxy")
-    if "proxy" in data and not (isinstance(proxy, str) and "{url}" in proxy and proxy.startswith(("https://", "http://"))):
+    if "proxy" in data and not ("{url}" in proxy and proxy.startswith(("https://", "http://"))):
         return 'proxy is not a "https://...{url}" address'
     if "rewrite" in data and not _is_host_name(data["rewrite"]):
         return "rewrite is not a bare host suffix"
@@ -140,24 +157,59 @@ def _config_problem(data: dict) -> str | None:
 
 # ---- open copies -----------------------------------------------------------------------------
 
+def _host(url: str) -> str:
+    """The only part of an address that is printed: the rest can carry a token."""
+    return urlsplit(url).hostname or "(no host)"
+
+
+class _Checked(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to an address that may be fetched."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        """Check the next hop before urllib looks at it."""
+        problem = signin.url_problem(urljoin(req.full_url, headers.get("location") or headers.get("uri") or ""))
+        if problem:
+            raise signin.Refused_address(problem)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def http_get(url: str) -> tuple[int, bytes]:
-    """(status, body) of an open-access service or file; OSError if it cannot be reached."""
-    agent = BROWSER_AGENT if not urlsplit(url).hostname.startswith("api.") else "paperstore/0.1"
-    req = urllib.request.Request(url, headers={"User-Agent": agent})
+    """(status, body) of an open-access service or file, within the caps; OSError if it cannot be
+    had, signin.Refused_address for an address that is not fetched."""
+    problem = signin.url_problem(url)
+    if problem:
+        raise signin.Refused_address(problem)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    start, body = time.monotonic(), bytearray()
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, r.read()
+        with urllib.request.build_opener(_Checked).open(req, timeout=60) as r:
+            while piece := r.read1(65536):
+                body += piece
+                if len(body) > MAX_BYTES:
+                    raise OSError(f"{_host(url)} sent a file larger than {MAX_BYTES} bytes")
+                if time.monotonic() - start > MAX_SECONDS:
+                    raise OSError(f"{_host(url)} took longer than {MAX_SECONDS:.0f} s")
+            return r.status, bytes(body)
     except urllib.error.HTTPError as e:
         return e.code, b""
+
+
+def _answered(url: str, status: int) -> None:
+    """Stop the whole attempt when told to slow down."""
+    if status == 429:
+        raise Refused(Refused.PUBLISHER, f"{_host(url)} answered 429 (slow down): stopped, not retried")
 
 
 def _json(url: str) -> dict | None:
     """The JSON at url, None if the service has no record."""
     status, body = http_get(url)
+    _answered(url, status)
     if status == 404:
         return None
     if status != 200:
-        raise OSError(f"HTTP {status}")
+        raise OSError(f"{_host(url)} answered HTTP {status}")
     return json.loads(body)
 
 
@@ -262,70 +314,80 @@ class _Read(HTMLParser):
         self._in_title = False
 
 
-def _check_signed_in(url: str, read: _Read, article: bool, cfg: Config) -> None:
-    """Expired if this is the proxy's or a single sign-on page. An article page may carry a hidden
-    sign-in form of its own, so only a known sign-in address overrides being one."""
-    parts = urlsplit(url)
-    if cfg.at_sign_in(url) or not article and (read.password or SIGN_IN_PATH.search(parts.path)):
-        raise signin.Expired(f"the library sign-in has lapsed (sent to {parts.hostname}); run paperstore library-login")
+def _check_answer(url: str, status: int, html: str, cfg: Config, who: str) -> None:
+    """What the status and address of a library answer rule out. The status comes first; a lapsed
+    sign-in is known only by its address (the proxy's, or a login_hosts one), never by what a page
+    holds, so a block page is not taken for it."""
+    read = _Read(html)
+    article = bool(read.citation or rule_pdf_url(url, cfg.proxy_suffix))     # its scripts may name a bot check
+    title = read.title.strip()[:80]
+    if status in REFUSED_STATUS:
+        raise Refused(Refused.PUBLISHER, f"{who} refused (HTTP {status}, {title!r}); not retried")
+    if cfg.at_sign_in(url):
+        raise signin.Expired(f"the library sign-in has lapsed (sent to {_host(url)}); run paperstore library-login")
+    if not article and any(m in html.lower() for m in BLOCK_MARKERS) or status == 401:
+        raise Refused(Refused.PUBLISHER, f"{who} refused (HTTP {status}, {title!r}); not retried")
+    if status >= 500:
+        raise Refused(Refused.UNREACHABLE, f"{who} failed (HTTP {status})")
+    if status == 404:
+        raise Refused(Refused.NO_COPY, f"{who} has nothing there (HTTP 404)")
 
 
-def _blocked(status: int, html: str) -> bool:
-    """A refusal status or a bot-check page."""
-    low = html.lower()
-    return status in REFUSED_STATUS or any(m in low for m in BLOCK_MARKERS)
+def _same_site(a: str, b: str) -> bool:
+    """Whether two hosts share their last two labels."""
+    return a.split(".")[-2:] == b.split(".")[-2:]
 
 
 def pdf_url(page: signin.Page, cfg: Config, publisher: str) -> str:
     """The PDF address for a landing page: its citation_pdf_url, else the publisher's rule."""
-    read = _Read(page.html)
-    rule = rule_pdf_url(page.url, cfg.proxy_suffix)
-    article = bool(read.citation or rule)
-    _check_signed_in(page.url, read, article, cfg)
-    host = urlsplit(page.url).hostname
+    host = _host(page.url)
     who = f"{publisher} at {host}"
-    if page.status == 404:
-        raise Refused(Refused.NO_COPY, f"{who} has no such page (HTTP 404)")
-    if page.status in REFUSED_STATUS or not article and _blocked(page.status, page.html):
-        raise Refused(Refused.PUBLISHER, f"{who} refused the page (HTTP {page.status}, {read.title.strip()!r}); not retried")
-    meta = read.citation.get("citation_pdf_url")
+    _check_answer(page.url, page.status, page.html, cfg, who)
+    meta = _Read(page.html).citation.get("citation_pdf_url")
     if not meta:
+        rule = rule_pdf_url(page.url, cfg.proxy_suffix)
         if not rule:
-            raise Refused(Refused.PUBLISHER, f"no rule for {who}: the page names no citation_pdf_url")
+            raise Refused(Refused.PUBLISHER, f"no rule for {who}: the page names no citation_pdf_url "
+                                             "(if it is your library's sign-in, add the host to login_hosts)")
         return rule
     url = urljoin(page.url, meta)
     # a rewriting proxy leaves some meta links pointing at the publisher, outside the sign-in
     at, to = urlsplit(page.url), urlsplit(url)
-    if at.hostname != to.hostname and _publisher_host(at.hostname, cfg.proxy_suffix) == _publisher_host(to.hostname, cfg.proxy_suffix):
+    if at.hostname != to.hostname and _publisher_host(at.hostname or "", cfg.proxy_suffix) == \
+            _publisher_host(to.hostname or "", cfg.proxy_suffix):
         url = urlunsplit(to._replace(scheme=at.scheme, netloc=at.netloc))
+    problem = signin.url_problem(url, cfg.trusted)
+    if not problem and not (_same_site(_host(url), host) or _host(url).endswith("." + cfg.proxy_suffix)):
+        problem = f"refused address: {_host(url)} is not the page's site"
+    if problem:
+        raise Refused(Refused.PUBLISHER, f"{who} names a PDF that will not be fetched: {problem}")
     return url
 
 
 def _downloaded(got: signin.Download, cfg: Config, publisher: str) -> bytes:
     """The PDF's bytes, or why what came back is not one."""
-    if got.body.startswith(b"%PDF-"):
+    if got.status == 200 and got.body.startswith(b"%PDF-"):
         return got.body
-    html = got.body.decode("utf-8", "replace")
-    read = _Read(html)
-    _check_signed_in(got.url, read, bool(read.citation), cfg)
-    who = f"{publisher} at {urlsplit(got.url).hostname}"
-    if got.status == 404:
-        raise Refused(Refused.NO_COPY, f"{who} has no PDF there (HTTP 404)")
-    if _blocked(got.status, "" if read.citation else html):
-        raise Refused(Refused.PUBLISHER, f"{who} refused the PDF (HTTP {got.status}, {read.title.strip()!r}); not retried")
-    raise Refused(Refused.NOT_THE_PAPER, f"{who} sent a page, not a PDF (HTTP {got.status}, {read.title.strip()!r})")
+    html = "" if got.body.startswith(b"%PDF-") else got.body.decode("utf-8", "replace")
+    who = f"{publisher} at {_host(got.url)}"
+    _check_answer(got.url, got.status, html, cfg, who)
+    raise Refused(Refused.NOT_THE_PAPER, f"{who} sent a page, not a PDF (HTTP {got.status}, "
+                                         f"{_Read(html).title.strip()[:80]!r})")
 
 
 @contextlib.contextmanager
 def _paced() -> Iterator[None]:
-    """One library fetch at a time, each at least PAUSE after the last ended (POSIX only)."""
+    """One library visit at a time, each at least PAUSE after the last ended (POSIX only)."""
     import fcntl
     stamp = _data_dir() / "library-stamp"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     with open(stamp, "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
-        last = float(f.read() or 0)
+        try:
+            last = float(f.read() or 0)
+        except ValueError:
+            raise SystemExit(f"{stamp} is damaged (it holds the time of the last library visit): delete it") from None
         wait = min(PAUSE, last + PAUSE - time.time())
         if wait > 0:
             time.sleep(wait)
@@ -337,20 +399,28 @@ def _paced() -> Iterator[None]:
             f.write(repr(time.time()))
 
 
-def _from_library(doi: str, cfg: Config, publisher: str) -> bytes:
-    """One request chain through the signed-in profile."""
-    if not cfg.profile.is_dir():
-        raise signin.Expired("the library has never been signed in to; run paperstore library-login")
-    start = (cfg.resolver.format(doi=quote(doi, safe="/():;")) if cfg.resolver
+def _browser(cfg: Config) -> signin.Browser:
+    """The browser the config names."""
+    return signin.PlaywrightBrowser(cfg.browser_python, "browser_python in library.toml")
+
+
+def _from_library(doi: str, cfg: Config, publisher: str, refused: set[str]) -> bytes:
+    """One request chain through the signed-in profile; `refused` are publisher hosts already refused."""
+    profile = signin.check_profile(cfg.profile, FORBIDDEN)
+    start = (cfg.resolver.replace("{doi}", quote(doi, safe="/():;")) if cfg.resolver
              else cfg.through_proxy("https://doi.org/" + quote(doi, safe="/():;")))
-    browser = signin.PlaywrightBrowser(cfg.browser_python)
     try:
-        with _paced(), browser.open(cfg.profile) as tab:
+        with _paced(), _browser(cfg).open(profile, cfg.trusted) as tab:
             page = tab.load(start)
+            if _publisher_host(_host(page.url), cfg.proxy_suffix) in refused:
+                raise Refused(Refused.PUBLISHER, f"{publisher} at {_host(page.url)} refused an open copy (403): "
+                                                 "not asked for the PDF")
             got = tab.get(pdf_url(page, cfg, publisher), page.url)
             return _downloaded(got, cfg, publisher)
+    except signin.Refused_address as e:
+        raise Refused(Refused.PUBLISHER, f"{publisher}: {e}") from e
     except signin.PageError as e:
-        raise Refused(Refused.NO_COPY, str(e)) from e
+        raise Refused(Refused.UNREACHABLE, f"{publisher} could not be reached: {e}") from e
 
 
 def _identity(data: bytes, entry: Entry, folder: Path) -> tuple[Path, str | None]:
@@ -358,16 +428,19 @@ def _identity(data: bytes, entry: Entry, folder: Path) -> tuple[Path, str | None
     path = folder / f"{entry.key}.pdf"
     path.write_bytes(data)
     try:
-        return path, pdf.identity_problem(path, entry, folder)
+        return path, pdf.identity_problem(path, entry, folder, fetched=True)
     except (RuntimeError, ValueError) as e:              # what pymupdf raises for a broken file
         return path, f"the PDF cannot be read ({e})"
 
 
 def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
           say: Callable[[str], None]) -> tuple[Path, str]:
-    """(the checked PDF in folder, the route that gave it). Raises Refused or signin.Expired;
-    `say` hears each route tried."""
-    reasons = []
+    """(the checked PDF in folder, the route that gave it). Raises Refused, signin.Expired or
+    signin.SetupError; `say` hears each route tried."""
+    reasons: list[str] = []
+    asked: set[str] = set()
+    refused: set[str] = set()          # publisher-style names of hosts that answered 403
+    unreachable = False
 
     def missed(route: str, why: str) -> None:
         """Record and report a route that gave nothing."""
@@ -396,24 +469,40 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
             if not url:
                 missed(route, "no open copy listed")
                 continue
+            if url in asked or _publisher_host(_host(url), cfg.proxy_suffix) in refused:
+                missed(route, f"not asked again ({_host(url)})")
+                continue
+            asked.add(url)
             status, data = http_get(url)
-        except (OSError, ValueError, http.client.HTTPException) as e:
-            missed(route, f"failed ({e})")
+        except signin.Refused_address as e:
+            missed(route, str(e))
             continue
-        if not data.startswith(b"%PDF-"):
-            missed(route, f"{url} gave no PDF (HTTP {status})")
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            unreachable = True
+            missed(route, f"could not be reached ({e})")
+            continue
+        _answered(url, status)
+        if status == 403:
+            refused.add(_publisher_host(_host(url), cfg.proxy_suffix))
+        if status >= 500:
+            unreachable = True
+        if status != 200 or not data.startswith(b"%PDF-"):
+            missed(route, f"{_host(url)} gave no PDF (HTTP {status})")
             continue
         path, problem = _identity(data, entry, folder)
         if problem:
-            missed(route, f"{url}: {problem}")
+            missed(route, f"{_host(url)}: {problem}")
             continue
         return path, route
     try:
-        data = _from_library(doi, cfg, publisher)
+        data = _from_library(doi, cfg, publisher, refused)
     except Refused as e:
         say(f"tried the library: {e}")
+        listed = "; ".join([*reasons, f"library: {e}"])
+        if e.code == Refused.NO_COPY and unreachable:
+            raise Refused(Refused.UNREACHABLE, "not everything could be reached, so a copy may exist; " + listed) from e
         if e.code == Refused.NO_COPY:
-            raise Refused(e.code, "no copy on any route; " + "; ".join([*reasons, f"library: {e}"])) from e
+            raise Refused(e.code, "no copy on any route; " + listed) from e
         raise
     path, problem = _identity(data, entry, folder)
     if problem:
@@ -425,21 +514,27 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
 
 def login(cfg: Config, check_only: bool) -> None:
     """Sign in in a window (unless check_only), then prove it; signin.Expired if not signed in."""
-    browser = signin.PlaywrightBrowser(cfg.browser_python)
+    browser = _browser(cfg)
     probe = cfg.through_proxy("https://doi.org/")
     if not check_only:
-        signin.make_profile(cfg.profile)
+        profile = signin.make_profile(cfg.profile, FORBIDDEN)
         print(f"sign in to your library in the browser window, then close it "
               f"(it closes itself after {signin.SIGN_IN_TIMEOUT / 60:.0f} minutes)", flush=True)
-        browser.sign_in(cfg.profile, probe, signin.SIGN_IN_TIMEOUT)
+        with _paced():
+            browser.sign_in(profile, probe, signin.SIGN_IN_TIMEOUT)
 
     def reached_doi_org(page: signin.Page) -> bool:
         """Signed in, the proxy passes the probe through to doi.org, rewritten or not."""
+        if page.status in REFUSED_STATUS:
+            raise Refused(Refused.PUBLISHER, f"{_host(page.url)} refused (HTTP {page.status}); not retried")
+        if page.status != 200 or cfg.at_sign_in(page.url):
+            return False
         return _is_host(_publisher_host(urlsplit(page.url).hostname or "", cfg.proxy_suffix), "doi.org")
 
     try:
-        signin.session(browser, cfg.profile, probe, reached_doi_org)
+        with _paced():
+            signin.session(browser, cfg.profile, probe, reached_doi_org, cfg.trusted, FORBIDDEN)
     except signin.PageError as e:
-        raise SystemExit(f"cannot check the sign-in: {e}") from e
+        raise Refused(Refused.UNREACHABLE, f"cannot check the sign-in: {e}") from e
     except signin.Expired as e:
         raise signin.Expired(f"{e.cause}; run paperstore library-login") from e
