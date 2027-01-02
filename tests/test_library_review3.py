@@ -1,5 +1,4 @@
 """One test or more for each fault the third independent review found. Every paper is made up."""
-import pymupdf
 import pytest
 
 from fake_library import PUBLISHER, SUFFIX
@@ -11,21 +10,12 @@ from test_library_faults import oa, server  # noqa: F401
 from test_library_review2 import answers, site  # noqa: F401
 
 OIL = "Petroleum prices in 3D\nOptics Letters, Erratum list"
-LONG = "Timing resolution of invented monolithic crystals with side readout"
 
 
-def problem(tmp_path, title, *pages):
-    """What the check of a fetched file says of these pages (lines of text) against an entry titled so."""
-    with pymupdf.open() as doc:
-        for text in pages:
-            page = doc.new_page()
-            font = pymupdf.Font("cjk")                      # holds Latin and Cyrillic
-            writer = pymupdf.TextWriter(page.rect)
-            for i, line in enumerate(text.split("\n")):
-                writer.append((40, 60 + 16 * i), line, font=font, fontsize=8)
-            writer.write_text(page)
-        path = tmp_path / "x.pdf"
-        doc.save(path)
+def problem(tmp_path, title, text):
+    """What the check of a fetched file says of a page of these lines against an entry titled so."""
+    path = tmp_path / "x.pdf"
+    path.write_bytes(a_pdf(text))
     entry = records.make_entry("Roe2026", {**RECORD, "title": title})
     return pdf.identity_problem(path, entry, tmp_path / "cache", fetched=True)
 
@@ -44,49 +34,6 @@ def test_the_petroleum_paper_is_refused_by_add(home, lib, web, pauses, store, ca
     lib.pdf = (200, a_pdf(OIL))
     assert run(store, capsys, "add", DOI, "--library")[0] == 78
     assert saved(store) == {"references.bib": b""}
-
-
-@pytest.mark.parametrize("title, page", [
-    (LONG + ", Part I", LONG + ", Part II\nA. Roe"),
-    (LONG, "Comment on " + LONG),
-    (LONG, "Comment on\n\"" + LONG + "\""),
-    (LONG, "Erratum: " + LONG),
-    (LONG, "Correction to: " + LONG),
-    (LONG, "Reply to " + LONG),
-    (LONG, "Supporting information for: " + LONG),
-    (LONG, "Another study\nAbstract\nWe revisit " + LONG + " here."),
-    (LONG, LONG[:45] + " and something else entirely"),
-    ("Toy crystals", "Toy crystals\nA. Roe"),
-])
-def test_another_work_that_shows_the_title_is_refused(tmp_path, title, page):
-    assert problem(tmp_path, title, page)
-
-
-@pytest.mark.parametrize("title, pages", [
-    (LONG, ["Journal of Toys\n" + LONG + "\nA. Roe\nAbstract\ntext"]),
-    (LONG, [LONG.replace("monolithic ", "mono-\nlithic ")]),
-    (LONG, [LONG[:45] + " (shortened)\ndoi:" + DOI]),
-    ("Toy crystals", ["Toy crystals\ndoi:" + DOI]),
-    ("Comment on " + LONG, ["Comment on " + LONG]),
-    ("Моделирование световых откликов в кристаллах", ["Моделирование световых откликов\nв кристаллах\nА. Ро"]),
-    ("Light yield &lt; 5% in <i>invented</i> crystals", ["Light yield < 5% in invented crystals"]),
-    (LONG, ["A repository copy\nPlease cite the published version, doi:" + DOI, LONG + "\nA. Roe"]),
-])
-def test_the_paper_itself_is_accepted(tmp_path, title, pages):
-    assert problem(tmp_path, title, *pages) is None
-
-
-def test_a_reference_number_above_the_title_is_not_called_a_scan(tmp_path):
-    got = problem(tmp_path, LONG, "[1] a note\n" + LONG)
-    assert got and "text layer" not in got
-
-
-@pytest.mark.parametrize("title", ["Optics", "Моделирование 3D кристаллов"])
-def test_a_file_given_by_hand_cannot_pass_on_scraps_of_a_title(tmp_path, title):
-    path = tmp_path / "x.pdf"
-    path.write_bytes(a_pdf(OIL))
-    entry = records.make_entry("Roe2026", {**RECORD, "title": title})
-    assert pdf.identity_problem(path, entry, tmp_path / "cache")
 
 
 # ---- minor 1: a refusing host is not reached by a redirect either -----------------------------

@@ -20,8 +20,13 @@ RECORD = {"type": "journal-article", "title": "An invented study of toy crystals
 
 
 def a_pdf(text):
+    """A one-page paper whose first line is its title, in larger type than the rest."""
+    title, _, rest = text.partition("\n")
     with pymupdf.open() as doc:
-        doc.new_page().insert_text((50, 72), text)
+        page = doc.new_page()
+        page.insert_text((50, 72), title, fontsize=16)
+        if rest:
+            page.insert_text((50, 100), rest, fontsize=9)
         return doc.tobytes()
 
 

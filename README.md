@@ -65,8 +65,11 @@ Wiley (AIP only by the former). Exit codes: 0 filed; 75 sign in again; 76 no cop
 77 publisher refused or no rule for it; 78 the file is not the paper; 79 something could not be
 reached. A refusal saves nothing. Requests name paperstore and its version (the browser sends its own
 User-Agent), and one file is capped at 150 MB and 180 s. The library's PDF is taken only from the article
-page's own host, and a fetched file must carry the whole title on its first page (a short one also the DOI); a comment,
-erratum or supplement to it is refused.
+page's own host, and a fetched file's title, the largest type on its first page (the second after a cover sheet that
+states the DOI), must equal the record's title; only a footnote mark, a label such as [Invited] or a
+subtitle after a colon may differ. A right paper can be refused: a truncated record title, a journal
+name set larger than the title. Then give the file yourself with `--pdf`, which, like `check`, asks
+only for the DOI or the start of the title on the first two pages.
 
 ## Pointers: citing from anywhere else
 

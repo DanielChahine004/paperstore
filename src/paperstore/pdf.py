@@ -14,7 +14,6 @@ import unicodedata
 
 import pymupdf
 
-NOT_THERE = "its title is not on the first page"
 DASHES = dict.fromkeys(map(ord, "‐‑‒–—−­"), "-")
 QUOTES = dict.fromkeys(map(ord, "‘’‚′"), "'") | dict.fromkeys(map(ord, "“”„″"), '"')
 
@@ -46,71 +45,122 @@ def pages_text(path, cache_dir):
     return pages
 
 
-# a reference list's heading, or its first numbered item
-REFERENCES = re.compile(r"^\s*(?:(?:\d+\.?\s*)?(?:references|bibliography)\s*$|\[1\]\s)", re.I | re.M)
+# What follows is the check of a FETCHED file, which no person chose: the largest type on its first
+# page must be the record's title, whole. Nothing else on the page counts: a comment, a contents
+# list or a reference list also shows the title.
+
+# a kind of work that is about another one
+KIND = (r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|addend(?:um|a)|"
+        r"repl(?:y|ies)|response|comments?|supporting|supplement(?:al|ary)?)\b")
+# a subtitle that makes the title another work's
+OTHER_SUBTITLE = re.compile(r"\W*(?:(?:a|an|the|authors?\W?s?)\s+)*(?:" + KIND + r"|part\s+(?:\d+|[ivx]+)\b)", re.I)
+# a line that is only this says what the file is, whatever title it carries
+KIND_LINE = re.compile(r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|addend(?:um|a)|comments?|reply|"
+                       r"response|(?:electronic )?(?:supporting|supplementa(?:ry|l))(?: online)? "
+                       r"(?:information|materials?|data))\W*", re.I)
+LABEL = re.compile(r"(?:^|(?<=\s))\[(?!\s*" + KIND + r")[^\W\d_]+(?: [^\W\d_]+){0,2}\](?=\s|$)", re.I)    # [Invited]
+COLON = re.compile(r":\s")
+ANY_DOI = re.compile(r"\b10\.\d{4,9}/\S")
+MARKUP = re.compile(r"</?(?:i|b|u|em|strong|sup|sub|scp|sc|tt|inf|span|title|math|mi|mn|mo|mrow|msub|msup|mtext|"
+                    r"(?:mml|jats|ce):[\w-]+)(?:\s[^<>]*)?/?>", re.I)
 
 
-ABSTRACT = re.compile(r"^\s*a\s?bstract\b", re.I | re.M)
-SHORT_TITLE = 20        # a title with fewer letters and digits than this does not identify a paper by itself
-# what, just before a title, says the file is another work about it (compared as letters only)
-OTHER_WORK = re.compile(r"(commenton|(erratum|corrigendum|correction)(to|for|on)?|replyto|"
-                        r"(support|supporting|supplementary)(information|material)(for|to)?)$")
-MARKUP = re.compile(r"</?(?:i|b|u|em|strong|sup|sub|scp|sc|tt|inf|span|(?:mml|jats):\w+)(?:\s[^<>]*)?/?>", re.I)
+def _greek(command):
+    """The Greek letter a LaTeX command names; any other command sets no letter."""
+    name = command[1]
+    try:
+        case = "CAPITAL" if name[0].isupper() else "SMALL"
+        return unicodedata.lookup(f"GREEK {case} LETTER {name.upper()}")
+    except KeyError:
+        return ""
 
 
-def _words(text):
-    """(text as its letters and digits of any script, the positions in it where a word starts or ends)."""
-    text = MARKUP.sub("", html.unescape(str(text)))
-    text = re.sub(r"\\[a-zA-Z]+|\\.", "", text)                       # LaTeX commands in a bib title
-    text = re.sub(r"-\s*\n\s*", "", text.replace("\xad", ""))          # words hyphenated over a line
+def _letters(text):
+    """A title as its letters and digits of any script: markup, LaTeX, accents, case, spacing and
+    punctuation are what differ between a record and the page."""
+    text = MARKUP.sub("", html.unescape(html.unescape(str(text))))
+    text = re.sub(r"\\times(?![a-zA-Z])|×", "x", text).replace("&", " and ")
+    text = re.sub(r"\\.", "", re.sub(r"\\([a-zA-Z]+)", _greek, text))
     text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    words = re.findall(r"[^\W_]+", text.casefold())
-    ends, at = {0}, 0
-    for w in words:
-        at += len(w)
-        ends.add(at)
-    return "".join(words), ends
+    return "".join(re.findall(r"[^\W_]+", text.casefold()))
 
 
-def _title_problem(title, page, has_doi):
-    """Why this page does not show that the file is the work titled `title` (as _words gives it), or
-    None. `has_doi`: the entry's own DOI is on the first page."""
-    text, ends = _words(page)
-    heading = ABSTRACT.search(page)
-    abstract = len(_words(page[:heading.start()])[0]) if heading else len(text)
-    why = NOT_THERE
-    for m in re.finditer(f"(?={re.escape(title)})", text):
-        start = m.start()
-        if start not in ends or start + len(title) not in ends:        # "Part I" inside "Part II"
-            continue
-        other = OTHER_WORK.search(text[:start])
-        if other and other.start() in ends:
-            why = "the page names another work about this title (comment, erratum, supplement)"
-        elif len(title) < SHORT_TITLE and not has_doi:
-            why = "its title is too short to identify it, and its DOI is not on the first page"
-        elif start >= abstract and not has_doi:
-            why = "its title appears only in or after the abstract, and its DOI is not on the first page"
-        else:
-            return None
-    # with the paper's own DOI there, the start of a long title (or a scan's misread one) is enough
-    if has_doi and why == NOT_THERE and len(title) >= SHORT_TITLE and (title[:40] in text or _near(title[:40], text)):
-        return None
-    return why
+def _title_forms(text):
+    """(the whole title, the part before a subtitle's colon or None), both as _letters gives them."""
+    text = LABEL.sub("", unicodedata.normalize("NFKC", text).strip()).strip()
+    head, *tail = COLON.split(text, maxsplit=1)
+    if not tail or OTHER_SUBTITLE.match(tail[0]) or OTHER_SUBTITLE.match(head):
+        return _letters(text), None
+    return _letters(text), _letters(head)
 
 
-def _fetched_problem(pages, entry):
-    """Why a file no person chose may not be the entry's paper, or None. Citing a paper is not being
-    it, so reference lists do not count, and too little to compare is a refusal."""
-    title = _words(entry.fields.get("title", ""))[0]
-    if not title:
+def _title_block(page):
+    """The page's title as set: its first run of lines in the largest type, with and without the
+    footnote marks of one or two characters. Where the whole page is one size, type marks out no
+    title, and it is the first text block. Turned text (a margin stamp) and single letters (a
+    drop capital) are not titles."""
+    lines = []                                                     # (block number, size, spans)
+    for number, block in enumerate(page.get_text("dict")["blocks"]):
+        for line in block.get("lines", []):
+            spans = [s for s in line["spans"] if s["text"].strip()]
+            if line["dir"][0] > 0.9 and len("".join(s["text"] for s in spans).strip()) > 1:
+                lines.append((number, max(s["size"] for s in spans), line["spans"]))
+    if not lines:
+        return "", ""
+    largest = max(size for _, size, _ in lines) - 0.5
+    first = next(i for i, (_, size, _) in enumerate(lines) if size >= largest)
+    run = [lines[first]]
+    flat = all(size >= largest for _, size, _ in lines)
+    for number, size, spans in lines[first + 1:]:
+        if (number != run[0][0]) if flat else (size < largest):
+            break
+        run.append((number, size, spans))
+    whole, bare = [], []
+    for _, size, spans in run:
+        texts = [s["text"] for s in spans]
+        whole.append("".join(texts))
+        bare.append("".join(
+            t for i, (s, t) in enumerate(zip(spans, texts))
+            if not (i and texts[i - 1][-1:].strip() and (s["flags"] & pymupdf.TEXT_FONT_SUPERSCRIPT or s["size"] < 0.85 * size)
+                    and 0 < sum(c.isalnum() for c in t) <= 2)))
+    return "\n".join(whole), "\n".join(bare)
+
+
+def _is_titled(page, title):
+    """Whether the page's title is `title`, allowing a subtitle after a colon on one side."""
+    whole, head = _title_forms(title)
+    for block in _title_block(page):
+        found, found_head = _title_forms(block)
+        if found and (found in (whole, head) or found_head == whole):
+            return True
+    return False
+
+
+def _states_doi(text, doi):
+    """Whether text holds this DOI (possibly broken over lines) with no letter or digit after it."""
+    text = unicodedata.normalize("NFKC", text).translate(DASHES)
+    return bool(doi) and bool(re.search(r"\s*".join(map(re.escape, doi)) + r"(?![^\W_])", text, re.I))
+
+
+def _fetched_problem(path, entry):
+    """Why a fetched file may not be the entry's paper, or None."""
+    title = entry.fields.get("title", "")
+    if not _letters(title):
         return "could not check it: the entry has no title to compare"
-    first = REFERENCES.split(pages[0])[0]
-    has_doi = bool(entry.doi) and norm(entry.doi) in norm(first)
-    why = _title_problem(title, first, has_doi)
-    # a repository's cover sheet states the DOI, and the paper starts on the next page
-    if why == NOT_THERE and has_doi and len(pages) > 1:
-        why = _title_problem(title, REFERENCES.split(pages[1])[0], has_doi)
-    return why
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        cover_has_doi = _states_doi(page.get_text(), entry.doi)
+        if not _is_titled(page, title):
+            # a repository's cover sheet states the DOI, and the paper starts on the next page
+            if not (cover_has_doi and len(doc) > 1 and _is_titled(doc[1], title)):
+                return "the largest type on its first page is not its title"
+            page = doc[1]
+        text = page.get_text()
+    if entry.doi and not cover_has_doi and not _states_doi(text, entry.doi) and ANY_DOI.search(text):
+        return "its title page states another DOI"
+    if not re.search(KIND, title, re.I) and any(KIND_LINE.fullmatch(line.strip()) for line in text.split("\n")):
+        return "its title page says it is a supplement, correction or comment"
+    return None
 
 
 def identity_problem(path, entry, cache_dir, fetched=False):
@@ -123,20 +173,15 @@ def identity_problem(path, entry, cache_dir, fetched=False):
     if not head.strip():
         return f"{path.name}: no text layer on its first pages (a scan?); cannot check it is {entry.key}"
     if fetched:
-        why = _fetched_problem(pages, entry)
+        why = _fetched_problem(path, entry)
         return f"{path.name}: may not be {entry.key}: {why}" if why else None
     if entry.doi and norm(entry.doi) in norm(head):
         return None
     from .bib import plain
-    whole = _words(entry.fields.get("title", ""))[0]
     title, text = plain(entry.fields.get("title", ""))[:40], plain(head)
-    # plain() keeps ASCII alone: what is left of a short or non-Latin title identifies nothing
-    enough = len(title) >= 8 and len(title) >= min(40, len(whole)) / 2
-    if enough and title in text:
+    if title and title in text:
         return None
-    if enough and len(title) >= SHORT_TITLE and _near(title, text):   # a scan's OCR misreads a letter or two
-        return None
-    if len(whole) >= SHORT_TITLE and whole in _words(head)[0]:
+    if title and len(title) >= 20 and _near(title, text):   # a scan's OCR misreads a letter or two
         return None
     return f"{path.name}: neither the DOI nor the title of {entry.key} is on its first two pages"
 

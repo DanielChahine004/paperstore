@@ -85,7 +85,7 @@ def _staging(s):
         yield Path(tmp)
 
 
-def _stage_pdf(e, src, tmp, force=False):
+def _stage_pdf(e, src, tmp, force=False, fetched=False):
     """A copy of src and its thumbnail in tmp, checked to be the entry's paper: everything that takes
     time happens here, before the store is locked, and a refused file leaves nothing behind."""
     staged, thumb = tmp / "staged.pdf", tmp / "thumb.jpg"
@@ -93,7 +93,7 @@ def _stage_pdf(e, src, tmp, force=False):
     if not staged.read_bytes().startswith(b"%PDF"):
         sys.exit(f"{src} is not a PDF")
     try:
-        problem = pdf.identity_problem(staged, e, tmp)
+        problem = pdf.identity_problem(staged, e, tmp, fetched=fetched)
         pdf.thumbnail(staged, thumb)
     except (RuntimeError, ValueError, IndexError) as err:      # what a broken file raises
         sys.exit(f"{src} cannot be read as a PDF ({err}): not added")
@@ -105,7 +105,7 @@ def _stage_pdf(e, src, tmp, force=False):
 def _commit(s, key, seen, staged=None, src=None):
     """Move a staged PDF into place and save the bibliography, which held `seen` when it was loaded.
     Refused whole if the PDF's place is taken or the bibliography has changed since."""
-    moved = []
+    before = {}                                     # place -> what it held (None: nothing), to undo
     try:
         if staged:
             dest, thumb = s.pdf_path(key), s.thumbs / f"{key}.jpg"
@@ -113,14 +113,16 @@ def _commit(s, key, seen, staged=None, src=None):
                 sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
             for new, place in zip(staged, (dest, thumb)):
                 place.parent.mkdir(parents=True, exist_ok=True)
-                existed = place.exists()
+                held = place.read_bytes() if place.exists() else None
                 os.replace(new, place)
-                if not existed:
-                    moved.append(place)
+                before[place] = held
         s.save(expect=seen)
     except BaseException as err:          # whatever stops the save, no file stays behind unlisted
-        for place in moved:
-            place.unlink()
+        for place, held in before.items():
+            if held is None:
+                place.unlink()
+            else:
+                place.write_bytes(held)
         if isinstance(err, StoreChanged):
             sys.exit(str(err))
         raise
@@ -135,7 +137,7 @@ def _library_config(args):
     return library.load_config()
 
 
-def _fetch(s, e, doi, cfg, record, folder):
+def _fetch(s, e, doi, cfg, record, folder, by_hand):
     """The entry's PDF, fetched into folder, and its route; on a refusal say why on stderr and exit
     with its code."""
     try:
@@ -146,6 +148,8 @@ def _fetch(s, e, doi, cfg, record, folder):
         sys.exit(err.EXIT)
     except library.Refused as err:
         print(err, file=sys.stderr)
+        if err.code == library.Refused.NOT_THE_PAPER:
+            print(f"if you have the paper: paperstore {by_hand} --pdf FILE", file=sys.stderr)
         sys.exit(err.code)
     except signin.SetupError as err:
         sys.exit(str(err))
@@ -187,8 +191,8 @@ def cmd_add(s, args):
     with _staging(s) as tmp:
         src = Path(args.pdf) if args.pdf else None
         if cfg:
-            src, route = _fetch(s, records.make_entry(key, c), doi, cfg, c, tmp)
-        staged = _stage_pdf(records.make_entry(key, c), src, tmp, args.force) if src else None
+            src, route = _fetch(s, records.make_entry(key, c), doi, cfg, c, tmp, f"add {doi}")
+        staged = _stage_pdf(records.make_entry(key, c), src, tmp, args.force, fetched=bool(cfg)) if src else None
         with s.lock():
             seen = s.bib_path.read_bytes()
             s.load()                                # others may have written while we fetched
@@ -231,8 +235,8 @@ def cmd_attach(s, args):
     with _staging(s) as tmp:
         src = Path(args.pdf) if args.pdf else None
         if cfg:
-            src, route = _fetch(s, e, e.doi, cfg, s.records().get(e.doi, {}), tmp)
-        staged = _stage_pdf(e, src, tmp, args.force)
+            src, route = _fetch(s, e, e.doi, cfg, s.records().get(e.doi, {}), tmp, f"attach {e.key}")
+        staged = _stage_pdf(e, src, tmp, args.force, fetched=bool(cfg))
         with s.lock():
             seen = s.bib_path.read_bytes()
             s.load()                                # others may have written while we fetched
