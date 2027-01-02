@@ -24,6 +24,13 @@ DOCS = Path(__file__).resolve().parents[1] / "docs"
 REPO = "test/store"
 
 
+def _put(f, data: bytes) -> None:
+    """Write a file so a reader never sees it empty or half written: a temporary file beside it, then a rename."""
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(f)
+
+
 def sha(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
@@ -152,7 +159,7 @@ class FakeGitHub:
                         return self.send(409 if current else 422, {"message": "sha does not match"})
                     data = base64.b64decode(body["content"])
                     f.parent.mkdir(parents=True, exist_ok=True)
-                    f.write_bytes(data)
+                    _put(f, data)
                     fake.commits.append((str(f.relative_to(root)).replace("\\", "/"), body["message"]))
                 return self.send(200, {"content": {"sha": sha(data)}})
 
@@ -165,7 +172,7 @@ class FakeGitHub:
         with self.lock:
             data = json.loads(f.read_text(encoding="utf-8"))
             change(data)
-            f.write_text(json.dumps(data), encoding="utf-8")
+            _put(f, json.dumps(data).encode("utf-8"))
             self.others.append(rel)
 
     def their_study_edit(self, repo, rel, change):
@@ -174,7 +181,7 @@ class FakeGitHub:
         with self.lock:
             data = json.loads(f.read_text(encoding="utf-8"))
             change(data)
-            f.write_text(json.dumps(data), encoding="utf-8")
+            _put(f, json.dumps(data).encode("utf-8"))
             self.moves.setdefault(repo, []).append(rel)
 
     def start(self):
