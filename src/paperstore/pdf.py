@@ -8,6 +8,7 @@ PDF's coordinate system.
 """
 import hashlib
 import html
+import ipaddress
 import json
 import re
 import unicodedata
@@ -216,6 +217,33 @@ def _fetched_problem(path, entry):
         if _says_another_kind(page, title, cover):
             return "it says it is a supplement, correction, reply or the like"
     return None
+
+
+# some publishers print on the PDF who downloaded it
+IP_ADDRESS = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)|"
+                        r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+DOWNLOADED_FROM_IP = re.compile(r"download(?:ed)?\s+(?:by|from)\b.{0,80}?\b(?-i:IP)\b", re.I | re.S)
+NEARBY = 100            # characters between an address and "download" in one stamp
+
+
+def _is_address(text):
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return any(c.isalnum() for c in text)
+
+
+def _holds_download_stamp(text):
+    return bool(DOWNLOADED_FROM_IP.search(text)) or any(
+        _is_address(m[0]) and "download" in text[max(0, m.start() - NEARBY):m.end() + NEARBY].lower()
+        for m in IP_ADDRESS.finditer(text))
+
+
+def download_stamp_pages(path):
+    """The numbers of the first and last pages that carry a download stamp with an IP address."""
+    with pymupdf.open(path) as doc:
+        return [n + 1 for n in sorted({0, len(doc) - 1}) if _holds_download_stamp(doc[n].get_text())]
 
 
 def identity_problem(path, entry, cache_dir, fetched=False):

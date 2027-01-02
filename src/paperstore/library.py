@@ -521,9 +521,11 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
     asked: set[str] = set()
     refused: dict[str, tuple[str, int]] = {}     # publisher name: (host, status) of a 403 or bot check
 
+    paged: set[str] = set()                      # publisher names that sent a web page for a PDF
+
     def has_refused(url: str) -> bool:
-        """Whether url's host has refused."""
-        return _publisher_name(url, cfg) in refused
+        """Whether url's host is not to be asked again: it refused, or sent a web page."""
+        return _publisher_name(url, cfg) in refused.keys() | paged
     unreachable = False
 
     def missed(route: str, why: str) -> None:
@@ -568,10 +570,16 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
         _answered(final, status)
         if status == 403 or _is_block_page(status, data):
             refused[_publisher_name(final, cfg)] = (_host(final), status)   # whoever answered in the end
-            missed(route, f"{_host(final)} refused (HTTP {status})")
-            continue
+            # at 200 it may be an interstitial as well as a bot check: the library still keeps away
+            if status != 200:
+                missed(route, f"{_host(final)} refused (HTTP {status})")
+                continue
         if status >= 500:
             unreachable = True
+        if status == 200 and data.lstrip().startswith(b"<"):          # an article page or an interstitial
+            paged.add(_publisher_name(final, cfg))
+            missed(route, f"{_host(final)} gave a web page, not a PDF")
+            continue
         if status != 200 or not data.startswith(b"%PDF-"):
             missed(route, f"{_host(url)} gave no PDF (HTTP {status})")
             continue
@@ -590,6 +598,11 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
         if e.code == Refused.NO_COPY:
             raise Refused(e.code, "no copy on any route; " + listed) from e
         raise
+    except signin.Expired as e:                      # the last line must not hide that no open copy was found
+        say(f"tried the library: {e.cause}")
+        cause = e.cause.removesuffix("; run paperstore library-login")
+        raise signin.Expired(f"no open copy was found ({'; '.join(reasons)}); the library route needs a sign-in, "
+                             f"run paperstore library-login: {cause}") from e
     path, problem = _identity(data, entry, folder)
     if problem:
         raise Refused(Refused.NOT_THE_PAPER, f"the library's file is not the paper: {problem}")

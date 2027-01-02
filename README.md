@@ -75,6 +75,11 @@ truncated record title, a journal name set larger than the title. Then give the 
 A fetched PDF is recorded in its entry, `pdf_from = {openalex 2027-01-02}`. Open it, then
 `paperstore seen KEY`; `paperstore check --fetched` lists those nobody has looked at.
 
+Some publishers stamp the PDF with who downloaded it. A file whose first or last page says so with an
+IP address carries the reader's address: look before sharing or pushing a store. Such a file, fetched
+or given by hand, is filed unchanged with a warning, marked `stamp = {ip-address}` and always listed
+by `check --fetched`.
+
 What the check of a fetched file cannot tell, so look at the file:
 
 - another work that says nothing of its kind above the title: "Table S1" below it, or a subtitle

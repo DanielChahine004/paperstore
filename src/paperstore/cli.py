@@ -6,7 +6,7 @@
     paperstore library-login [--check]     sign in to your library in a window; --check says whether you are
     paperstore fetch [--refresh]           cache the record of every DOI in the bibliography
     paperstore check [--fix] [--live]      everything below holds, or say what does not
-    paperstore check --fetched             the fetched PDFs nobody has looked at
+    paperstore check --fetched             the PDFs nobody has looked at or that carry a download stamp
     paperstore seen KEY                    mark KEY's fetched PDF as looked at
     paperstore search REGEX [-k KEY]       which papers and pages say this
     paperstore text KEY [-p PAGE]          a paper's text, page by page
@@ -119,6 +119,18 @@ def _today():
     return now()[:10]
 
 
+def _mark_stamp(s, e, staged):
+    """Warn of a download stamp in the entry's new PDF and record it (`stamp`); the address is never shown."""
+    pages = pdf.download_stamp_pages(staged)
+    if pages:
+        where = f"page {pages[0]}" if len(pages) == 1 else "pages " + " and ".join(map(str, pages))
+        print(f"WARNING: {where} of {s.pdf_path(e.key).name} carries a download stamp with an IP address: "
+              "look before you share or push this store", file=sys.stderr)
+        bib.set_field(e, "stamp", "ip-address")
+    elif "stamp" in e.fields:
+        bib.set_field(e, "stamp", "none")
+
+
 def _mark_source(e, route):
     """Record on the entry where its new PDF came from; one a person gave has been looked at."""
     if route:
@@ -127,11 +139,22 @@ def _mark_source(e, route):
         bib.set_field(e, "pdf_from", f"by hand {_today()}, seen {_today()}")
 
 
-def _unseen(s):
-    """One line for each fetched PDF nobody has looked at."""
-    return [f"{e.key}: {e.fields['file']} fetched from {e.fields['pdf_from']}, not looked at (then: paperstore seen {e.key})"
-            for e in s.entries
-            if "pdf_from" in e.fields and ", seen " not in e.fields["pdf_from"] and (f := s.pdf(e)) and f.is_file()]
+def _unseen(e):
+    """Whether the entry's PDF was fetched and nobody has looked at it."""
+    return "pdf_from" in e.fields and ", seen " not in e.fields["pdf_from"]
+
+
+def _to_look_at(s):
+    """One line for each PDF nobody has looked at, and for each that carries a download stamp."""
+    out = []
+    for e in s.entries:
+        stamped = e.fields.get("stamp") == "ip-address"
+        if not ((_unseen(e) or stamped) and (f := s.pdf(e)) and f.is_file()):
+            continue
+        why = [f"fetched from {e.fields['pdf_from']}, not looked at (then: paperstore seen {e.key})"] if _unseen(e) else []
+        why += ["carries a download stamp with an IP address: look before sharing"] if stamped else []
+        out.append(f"{e.key}: {e.fields['file']} " + "; ".join(why))
+    return out
 
 
 def cmd_seen(s, args):
@@ -248,6 +271,8 @@ def cmd_add(s, args):
             key = _new_key(s, c, args.key)
             e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
             _mark_source(e, route)
+            if staged:
+                _mark_stamp(s, e, staged[0])
             s.entries = bib.insert(s.entries, e)
             _commit(s, key, seen, staged, src)
             s.save_records({**s.records(), doi.lower(): c})
@@ -294,6 +319,7 @@ def cmd_attach(s, args):
             try:
                 bib.set_field(e, "file", field)     # raises before anything is filed
                 _mark_source(e, route)
+                _mark_stamp(s, e, staged[0])
             except ValueError as err:
                 sys.exit(str(err))
             _commit(s, e.key, seen, staged, src)
@@ -494,7 +520,7 @@ def cmd_check(s, args):
     if args.fetched:
         if args.fix or args.live:
             sys.exit("check --fetched only lists: it takes neither --fix nor --live")
-        print("\n".join(_unseen(s)) or "every fetched PDF has been looked at")
+        print("\n".join(_to_look_at(s)) or "every fetched PDF has been looked at")
         return
     problems = _check_bib(s) + _check_files(s) + _check_thumbs(s, args.fix) + _check_notes(s, args.fix) + _check_figures(s, args.fix)
     if args.live:
@@ -509,7 +535,7 @@ def cmd_check(s, args):
     n_notes = sum(len(v) for v in s.all_notes().values())
     for p in problems:
         print(p)
-    if unseen := _unseen(s):
+    if unseen := [e for e in s.entries if _unseen(e) and (f := s.pdf(e)) and f.is_file()]:
         print(f"{len(unseen)} fetched PDF(s) not looked at (paperstore check --fetched)")
     print(f"{len(s.entries)} entries, {len(list(s.pdf_dir.glob('*.pdf')))} PDFs, {n_notes} annotations: "
           + (f"{len(problems)} problem(s)" if problems else "all checks pass"))
@@ -776,7 +802,7 @@ def main(argv=None):
     a = sub.add_parser("check", help="check the store", allow_abbrev=False)
     a.add_argument("--fix", action="store_true", help="re-anchor annotations whose boxes or context moved; make missing thumbnails")
     a.add_argument("--live", action="store_true", help="also refetch every record and compare")
-    a.add_argument("--fetched", action="store_true", help="only list the fetched PDFs nobody has looked at (no checks)")
+    a.add_argument("--fetched", action="store_true", help="only list the fetched PDFs nobody has looked at and those with a download stamp (no checks)")
 
     a = sub.add_parser("seen", help="mark a fetched PDF as looked at", allow_abbrev=False)
     a.add_argument("key")
