@@ -77,8 +77,8 @@ A fetched PDF is recorded in its entry, `pdf_from = {openalex 2027-01-02}`. Open
 
 What the check of a fetched file cannot tell, so look at the file:
 
-- another work that says nothing of its kind above the title: a line such as "Discussion" or "Letter
-  to the Editor" alone, "Table S1" below it, or a subtitle naming no kind or part;
+- another work that says nothing of its kind above the title: "Table S1" below it, or a subtitle
+  naming no kind or part;
 - on a page of one type size, what follows the first block;
 - titles that differ only in symbols, accents or punctuation (π+ and π−, 1.5 and 15, C and C++,
   10² and 102), or in a LaTeX command it does not know;

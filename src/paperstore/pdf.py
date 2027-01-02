@@ -55,6 +55,8 @@ KIND = (r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|add
         r"supporting|supplement(?:al|ary)?|si appendix|appendix|online resource)\b")
 # a line that starts with one, after "Author", "Publisher" or "Electronic"
 KIND_START = re.compile(r"\W*(?:(?:authors?(?:['’]s?)?|publisher(?:['’]s)?|electronic)\s+)?(" + KIND + ")", re.I)
+# kinds only where they head the page: below the title "Discussion" is a section's name
+HEADING_KIND = re.compile(r"\W*(discussion(?=\W*$|\s+(?:of|on)\b)|letters? to the editors?\b)", re.I)
 # a title that says it is of that kind itself ("Correction: X"), not one that only begins with the word
 OWN_KIND = re.compile(KIND_START.pattern + r"(?=\s*(?:$|[:.—–]|(?:to|on|for|note|notice|information|materials?|data)\b)|(?<=retraction)\s+of\b)",
                       re.I)
@@ -162,7 +164,8 @@ def _is_titled(page, title, doi_stated):
 def _kind(word):
     """The kind a word names, one for its spellings."""
     for family, starts in (("correction", ("errat", "corri", "correc")), ("reply", ("repl", "respons")),
-                           ("supplement", ("support", "supplem", "si ", "append", "online"))):
+                           ("supplement", ("support", "supplem", "si ", "append", "online")),
+                           ("discussion", ("discuss",)), ("letter", ("letter",))):
         if word.lower().startswith(starts):
             return family
     return word.lower()[:7]
@@ -172,14 +175,16 @@ def _says_another_kind(page, title, cover):
     """Whether a line says the file is a supplement, correction, reply or the like, and the record's
     title does not say so. Above the title, and anywhere on a cover sheet, starting with the kind is
     enough; below the title the line must also be short and capitalised, as a heading is."""
-    own = {_kind(m[1]) for part in re.split(r"[:.—–]", title) if (m := OWN_KIND.match(part))}
+    parts = re.split(r"[:.—–]", title)
+    own = {_kind(m[1]) for part in parts if (m := OWN_KIND.match(part))}
+    own |= {_kind(word) for word in ("discussion", "letter") for part in parts if part.strip().lower().startswith(word)}
     block = _title_block(page)
     top = min(line["bbox"][1] for line in block)
     lines = [(line, line["bbox"][1] < top - 1) for _, line in _lines(page) if line not in block]
     lines += [(line, True) for _, line in _lines(cover)] if cover else []
     for line, above in lines:
         text = _text(line)
-        found = KIND_START.match(text)
+        found = KIND_START.match(text) or above and HEADING_KIND.match(text)
         if found and _kind(found[1]) not in own:
             if above or len(text) < SHORT_LINE and not re.sub(r"^\W+", "", text)[:1].islower():
                 return True

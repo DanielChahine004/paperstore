@@ -95,7 +95,6 @@ c("5 DOI","other DOI on page 2 only",[big(T)+AU,OWN])
 
 RIGHT = {121, 124, 129, 132, 154, 155}      # the paper of the record, by name in the review: accepted
 FILED = {                                   # another work that is still filed, and why
-    27: "'Discussion' alone is a section heading, not a kind", 31: "'Letter to the Editor' is not a kind",
     48: "states the entry's DOI as well as another", 95: "a subtitle that names no kind or part",
     68: "one type size: the first block", 77: "'Table S1' names no kind",
     125: "symbols are not compared", 126: "accents are not compared", 127: "symbols are not compared",
@@ -144,6 +143,12 @@ S = "Timing of invented toy crystals"      # short enough for "Correction: " on 
     ("Comment on " + S, body("Comment") + big("Comment on " + S) + AUTH),
     (T, big(T) + body("response of the detector was measured at", "comments on this are in Section 4 below")),
     (T, big(T) + AUTH + body("Response times were measured in each of the sixty four toy crystal channels.")),
+    (T, big(T) + AUTH + body("Discussion", "We saw light.")),                  # a section heading
+    ("Discussion of " + S, body("Discussion") + big("Discussion of " + S) + AUTH),
+    ("Discussion: " + S, body("Discussion on toys") + big("Discussion: " + S) + AUTH),
+    ("Letter to the editor: " + S, body("Letters to the Editor") + big("Letter to the editor: " + S) + AUTH),
+    ("Letter: " + S, body("Letter to the Editor") + big("Letter: " + S) + AUTH),
+    (T, body("Letter") + big(T + " [Letter]") + AUTH),
 ])
 def test_the_paper_of_the_record_is_accepted(home, web, lib, pauses, store, capsys, monkeypatch, title, page):
     code, _, err = add(home, lib, store, capsys, monkeypatch, title, set_pdf(page))
@@ -154,6 +159,9 @@ def test_the_paper_of_the_record_is_accepted(home, web, lib, pauses, store, caps
     ("Correction: " + S, body("Supporting Information for") + big("Correction: " + S) + AUTH),
     ("Response of invented crystals to light", body("Reply to") + big("Response of invented crystals to light") + AUTH),
     ("Toy crystals", big("Toy crystals: in winter") + AUTH),      # a short title allows no subtitle
+    (T, body("Discussion on a recent paper") + big(T) + AUTH),
+    (T, body("Letters to the Editors") + big(T) + AUTH),
+    (T, body("LETTER TO THE EDITOR") + big(T) + AUTH),
 ])
 def test_another_kind_than_the_record_is_refused(home, web, lib, pauses, store, capsys, monkeypatch, title, page):
     assert add(home, lib, store, capsys, monkeypatch, title, set_pdf(page))[0] == 78
