@@ -280,7 +280,7 @@ with sync_playwright() as p:
             if taken[0] > a["max_bytes"] and "failed" not in got:
                 got["failed"] = "the page is larger than %d bytes" % a["max_bytes"]
                 try:
-                    cdp.send("Page.stopLoading")
+                    pg.close()                # stopping the load alone leaves goto waiting for it
                 except Error:
                     pass
 
