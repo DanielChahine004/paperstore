@@ -164,7 +164,7 @@ def test_library_route_files_a_pdf(home, lib, web, pauses, store, capsys):
     (dict(pdf=(200, LOGIN_PAGE.encode())), 78, "not a PDF"),
     (dict(pdf=(200, b"<html>an abstract</html>")), 78, "not a PDF"),
     (dict(pdf=(200, b"%PDF-1.4 broken")), 78, "cannot be read"),
-    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "title is not"),
+    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "is not its title"),
     (dict(landing=(200, '<html><meta name="citation_title" content="t"></html>')), 77, "no rule"),
     (dict(landing=(200, "<html><p>welcome</p></html>")), 77, "Invented Press"),
     (dict(landing=(403, "<html>Forbidden</html>")), 77, "Invented Press"),
@@ -181,7 +181,8 @@ def test_refusals_save_nothing(home, lib, web, pauses, store, capsys, change, co
     before = saved(store)
     got, out, err = run(store, capsys, "add", DOI, "--library")
     assert (got, cause in err) == (code, True), err
-    assert err.count("\n") == 1
+    assert err.count("\n") == (2 if code == 78 else 1)                    # 78 adds the way out
+    assert code != 78 or err.splitlines()[1] == f"if you have the paper: paperstore add {DOI} --pdf FILE"
     assert saved(store) == before
     assert sum(r.startswith("/paper.pdf") for r in lib.requests) <= 1        # no retry
 
