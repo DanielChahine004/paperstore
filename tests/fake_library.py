@@ -125,7 +125,7 @@ class FakeBrowser:
     """`person_signs_in` is what the person does in the window."""
 
     def __init__(self, library, person_signs_in=True):
-        self.library, self.person_signs_in, self.windows = library, person_signs_in, []
+        self.library, self.person_signs_in, self.windows, self.refused = library, person_signs_in, [], []
 
     def sign_in(self, profile, url, timeout_s):
         self.windows.append((url, timeout_s))
@@ -133,5 +133,6 @@ class FakeBrowser:
         return True
 
     @contextlib.contextmanager
-    def open(self, profile, trusted=()):
+    def open(self, profile, trusted=(), refused=()):
+        self.refused = list(refused)
         yield FakeTab(self.library)

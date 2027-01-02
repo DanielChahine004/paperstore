@@ -52,7 +52,7 @@ def web(monkeypatch):
     """The open-access services: url prefix -> (status, body); anything else is 404."""
     pages = {}
 
-    def get(url):
+    def get(url, refused=None):
         for prefix, answer in pages.items():
             if url.startswith(prefix):
                 return answer if len(answer) == 3 else (*answer, url)
@@ -159,7 +159,7 @@ def test_library_route_files_a_pdf(home, lib, web, pauses, store, capsys):
     (dict(pdf=(200, LOGIN_PAGE.encode())), 78, "not a PDF"),
     (dict(pdf=(200, b"<html>an abstract</html>")), 78, "not a PDF"),
     (dict(pdf=(200, b"%PDF-1.4 broken")), 78, "cannot be read"),
-    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "title of"),
+    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "title is not"),
     (dict(landing=(200, '<html><meta name="citation_title" content="t"></html>')), 77, "no rule"),
     (dict(landing=(200, "<html><p>welcome</p></html>")), 77, "Invented Press"),
     (dict(landing=(403, "<html>Forbidden</html>")), 77, "Invented Press"),

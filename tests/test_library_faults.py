@@ -122,7 +122,7 @@ def test_an_unreachable_service_is_not_no_copy(home, lib, web, pauses, store, ca
     configure(home, lib)
     lib.landing = (404, "gone")
 
-    def down(url):
+    def down(url, refused=None):
         raise OSError("network is unreachable")
     monkeypatch.setattr(library, "http_get", down)
     assert run(store, capsys, "add", DOI, "--library")[0] == 79
@@ -143,7 +143,7 @@ def oa(url):
 def recording(web, monkeypatch):
     asked, answer = [], library.http_get
 
-    def get(url):
+    def get(url, refused=None):
         asked.append(url)
         return answer(url)
     monkeypatch.setattr(library, "http_get", get)

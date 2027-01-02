@@ -101,10 +101,13 @@ class Browser(Protocol):
     def sign_in(self, profile: ProfileDir, url: str, timeout_s: Seconds) -> bool:
         """Show a window at url and wait until it is closed; False if it had to be closed at the timeout."""
 
-    def open(self, profile: ProfileDir, trusted: Sequence[str] = ()) -> ContextManager[Tab]:
-        """A session without a window on the profile. The page it loads or downloads, its frames and
-        every redirect of them go only to public web addresses and to the `trusted` hosts (a name, or
-        .suffix), and it opens no windows. A page's images, scripts and requests are not checked."""
+    def open(self, profile: ProfileDir, trusted: Sequence[str] = (),
+             refused: Sequence[str] = ()) -> ContextManager[Tab]:
+        """A session without a window on the profile. The page it loads or downloads, and each redirect
+        of it, go only to public web addresses and to the `trusted` hosts (a name, or .suffix), and
+        never to a `refused` host (one that has already refused). Nothing else a page does is reliably
+        checked: a cross-site or nested frame, a window opened by a link or form, its images, scripts
+        and requests can reach other addresses (window.open is switched off)."""
 
 
 def is_public(host: str) -> bool:
@@ -212,6 +215,7 @@ def session(browser: Browser, profile: ProfileDir, url: str, signed_in: Callable
 # address is checked and a file is read in pieces against the caps.
 _SCRIPT = r"""
 import sys, json, base64, re, time
+from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, Error
 profile = sys.argv[1]
 
@@ -244,7 +248,9 @@ with sync_playwright() as p:
             try:
                 if status is None and "responseErrorReason" not in e:
                     try:
-                        problem = url_problem(url, a["trusted"])
+                        host = urlsplit(url).hostname
+                        problem = ("refused address: %s refused earlier, not asked again" % host
+                                   if host in a["refused"] else url_problem(url, a["trusted"]))
                     except OSError:
                         if mine:
                             got["failed"] = "a host name did not resolve"
@@ -393,7 +399,7 @@ class PlaywrightBrowser:
         return True
 
     @contextlib.contextmanager
-    def open(self, profile: ProfileDir, trusted: Sequence[str] = ()) -> Iterator[Tab]:
+    def open(self, profile: ProfileDir, trusted: Sequence[str] = (), refused: Sequence[str] = ()) -> Iterator[Tab]:
         """A headless session on the profile, closed on leaving."""
         self._check_python()
         with tempfile.TemporaryFile("w+") as errors:
@@ -425,7 +431,7 @@ class PlaywrightBrowser:
 
             def ask(command: dict) -> dict:
                 """Send one command with the limits; PageError if the page or download failed."""
-                proc.stdin.write(json.dumps({**command, "trusted": list(trusted), "max_bytes": MAX_BYTES,
+                proc.stdin.write(json.dumps({**command, "trusted": list(trusted), "refused": list(refused), "max_bytes": MAX_BYTES,
                                              "max_seconds": MAX_SECONDS}) + "\n")
                 proc.stdin.flush()
                 out = answer()

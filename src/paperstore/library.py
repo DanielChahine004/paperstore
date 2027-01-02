@@ -179,11 +179,18 @@ def _why(error: Exception) -> str:
 
 
 class _Checked(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect only to an address that may be fetched."""
+    """Follow a redirect only to an address that may be fetched and whose host has not refused."""
+
+    def __init__(self, refused: Callable[[str], bool]):
+        super().__init__()
+        self.refused = refused
 
     def http_error_302(self, req, fp, code, msg, headers):
         """Check the next hop before urllib looks at it."""
-        problem = signin.url_problem(urljoin(req.full_url, headers.get("location") or headers.get("uri") or ""))
+        to = urljoin(req.full_url, headers.get("location") or headers.get("uri") or "")
+        problem = signin.url_problem(to)
+        if not problem and self.refused(to):
+            problem = f"{_host(to)} refused earlier, not asked again"
         if problem:
             raise signin.Refused_address(problem)
         return super().http_error_302(req, fp, code, msg, headers)
@@ -191,15 +198,16 @@ class _Checked(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def http_get(url: str) -> tuple[int, bytes, str]:
+def http_get(url: str, refused: Callable[[str], bool] = lambda url: False) -> tuple[int, bytes, str]:
     """(status, body, the address that answered) of an open-access service or file, within the caps;
-    OSError if it cannot be had, signin.Refused_address for an address that is not fetched."""
+    OSError if it cannot be had, signin.Refused_address for an address that is not fetched, among
+    them a redirect to one `refused` says has refused."""
     done: list = []
 
     def run() -> None:
         """Fetch, keeping the answer or the error."""
         try:
-            done.append(_get(url))
+            done.append(_get(url, refused))
         except BaseException as e:  # noqa: BLE001  raised again by the caller
             done.append(e)
 
@@ -214,7 +222,7 @@ def http_get(url: str) -> tuple[int, bytes, str]:
     return done[0]
 
 
-def _get(url: str) -> tuple[int, bytes, str]:
+def _get(url: str, refused: Callable[[str], bool]) -> tuple[int, bytes, str]:
     """http_get without the total time limit on headers."""
     problem = signin.url_problem(url)
     if problem:
@@ -222,7 +230,7 @@ def _get(url: str) -> tuple[int, bytes, str]:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     start, body = time.monotonic(), bytearray()
     try:
-        with urllib.request.build_opener(_Checked).open(req, timeout=60) as r:
+        with urllib.request.build_opener(_Checked(refused)).open(req, timeout=60) as r:
             while piece := r.read1(65536):
                 body += piece
                 if len(body) > MAX_BYTES:
@@ -299,6 +307,19 @@ def _publisher_host(host: str, proxy_suffix: str) -> str:
 def _publisher_name(url: str, cfg: Config) -> str:
     """Whose address url is, the same with or without the proxy's rewriting and a leading www."""
     return _publisher_host(_host(url), cfg.proxy_suffix).removeprefix("www-")
+
+
+def _spellings(hosts: list[str], cfg: Config) -> list[str]:
+    """Each host as it may be asked for: with and without www, directly and rewritten by the proxy."""
+    out = []
+    for host in hosts:
+        if host.endswith("." + cfg.proxy_suffix):               # already the proxy's spelling
+            out.append(host)
+            continue
+        bare = host.removeprefix("www.")
+        for h in (bare, "www." + bare):
+            out += [h, h.replace(".", "-") + "." + cfg.proxy_suffix]
+    return out
 
 
 def _is_block_page(status: int, body: bytes) -> bool:
@@ -459,17 +480,19 @@ def _browser(cfg: Config) -> signin.Browser:
     return signin.PlaywrightBrowser(cfg.browser_python, "browser_python in library.toml")
 
 
-def _from_library(doi: str, cfg: Config, publisher: str, refused: set[str]) -> bytes:
-    """One request chain through the signed-in profile; `refused` are publisher hosts already refused."""
+def _from_library(doi: str, cfg: Config, publisher: str, refused: dict[str, tuple[str, int]]) -> bytes:
+    """One request chain through the signed-in profile; `refused` maps the publisher names that have
+    refused to the host and status that did."""
     profile = signin.check_profile(cfg.profile, FORBIDDEN)
     start = (cfg.resolver.replace("{doi}", quote(doi, safe="/():;")) if cfg.resolver
              else cfg.through_proxy("https://doi.org/" + quote(doi, safe="/():;")))
     try:
-        with _paced(), _browser(cfg).open(profile, cfg.trusted) as tab:
+        with _paced(), _browser(cfg).open(profile, cfg.trusted, _spellings([h for h, _ in refused.values()], cfg)) as tab:
             page = tab.load(start)
-            if _publisher_name(page.url, cfg) in refused:      # the PDF is on this same host
-                raise Refused(Refused.PUBLISHER, f"{publisher} at {_host(page.url)} refused an open copy (403): "
-                                                 "not asked for the PDF")
+            name = _publisher_name(page.url, cfg)
+            if name in refused:                                # the PDF is on this same host
+                raise Refused(Refused.PUBLISHER, f"{publisher} at {_host(page.url)} refused an open copy "
+                                                 f"(HTTP {refused[name][1]}): not asked for the PDF")
             url = pdf_url(page, cfg, publisher)
             at = urlsplit(page.url)
             got = tab.get(url, f"{at.scheme}://{at.netloc}/")      # the origin only: a path can carry a token
@@ -496,7 +519,11 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
     signin.SetupError; `say` hears each route tried."""
     reasons: list[str] = []
     asked: set[str] = set()
-    refused: set[str] = set()          # publisher names of hosts that answered 403 or a bot check
+    refused: dict[str, tuple[str, int]] = {}     # publisher name: (host, status) of a 403 or bot check
+
+    def has_refused(url: str) -> bool:
+        """Whether url's host has refused."""
+        return _publisher_name(url, cfg) in refused
     unreachable = False
 
     def missed(route: str, why: str) -> None:
@@ -526,11 +553,11 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
             if not url:
                 missed(route, "no open copy listed")
                 continue
-            if url in asked or _publisher_name(url, cfg) in refused:
+            if url in asked or has_refused(url):
                 missed(route, f"not asked again ({_host(url)})")
                 continue
             asked.add(url)
-            status, data, final = http_get(url)
+            status, data, final = http_get(url, has_refused)
         except signin.Refused_address as e:
             missed(route, str(e))
             continue
@@ -540,7 +567,7 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
             continue
         _answered(final, status)
         if status == 403 or _is_block_page(status, data):
-            refused.add(_publisher_name(final, cfg))          # whoever answered, after any redirect
+            refused[_publisher_name(final, cfg)] = (_host(final), status)   # whoever answered in the end
             missed(route, f"{_host(final)} refused (HTTP {status})")
             continue
         if status >= 500:

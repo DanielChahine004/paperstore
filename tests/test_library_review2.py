@@ -304,7 +304,7 @@ def test_the_referer_is_the_origin_only(home, lib, web, pauses, store, capsys, m
 def test_an_invalid_url_is_not_printed(home, lib, web, pauses, store, capsys, monkeypatch):
     configure(home, lib)
 
-    def bad(url):
+    def bad(url, refused=None):
         raise http.client.InvalidURL("URL can't contain control characters. '/x?token=SECRET'")
     monkeypatch.setattr(library, "http_get", bad)
     _, out, err = run(store, capsys, "add", DOI, "--library")

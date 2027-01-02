@@ -106,22 +106,24 @@ def _commit(s, key, seen, staged=None, src=None):
     """Move a staged PDF into place and save the bibliography, which held `seen` when it was loaded.
     Refused whole if the PDF's place is taken or the bibliography has changed since."""
     moved = []
-    if staged:
-        dest, thumb = s.pdf_path(key), s.thumbs / f"{key}.jpg"
-        if dest.exists() and dest.resolve() != src.resolve():
-            sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
-        for new, place in zip(staged, (dest, thumb)):
-            place.parent.mkdir(parents=True, exist_ok=True)
-            existed = place.exists()
-            os.replace(new, place)
-            if not existed:
-                moved.append(place)
     try:
+        if staged:
+            dest, thumb = s.pdf_path(key), s.thumbs / f"{key}.jpg"
+            if dest.exists() and dest.resolve() != src.resolve():
+                sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
+            for new, place in zip(staged, (dest, thumb)):
+                place.parent.mkdir(parents=True, exist_ok=True)
+                existed = place.exists()
+                os.replace(new, place)
+                if not existed:
+                    moved.append(place)
         s.save(expect=seen)
-    except StoreChanged as err:
+    except BaseException as err:          # whatever stops the save, no file stays behind unlisted
         for place in moved:
             place.unlink()
-        sys.exit(str(err))
+        if isinstance(err, StoreChanged):
+            sys.exit(str(err))
+        raise
 
 
 def _library_config(args):
