@@ -2,10 +2,11 @@
 
 One DOI per call. Open copies come from arXiv, PubMed Central (through Europe PMC), Unpaywall and
 OpenAlex. The library route opens the DOI through the library's proxy in the signed-in profile
-(signin.py) and downloads the publisher's PDF; library visits are at least PAUSE apart. No address
-is asked twice; a 429 or a block page ends the attempt, and a host that answers 403 is left alone.
-Addresses taken from services and pages must be public web ones, and downloads are capped. A file is handed back only if it is a PDF
-whose first pages show the DOI or title. The config is the user's (config_path()), never the repo's.
+(signin.py) and downloads the publisher's PDF; library visits are at least PAUSE apart. No open copy
+is asked twice. A 429 ends the attempt; a host that answers 403 or a bot check is left alone, by the
+open routes and the library alike. Addresses taken from services and pages must be public web ones,
+the library's PDF must be on the article page's own host, and downloads are capped. A file is handed
+back only if it is a PDF with the title on its first page. The config is the user's (config_path()), never the repo's.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import threading
 import time
 import tomllib
 import urllib.error
@@ -92,7 +94,7 @@ class Config:
     def at_sign_in(self, url: str) -> bool:
         """Whether url is the proxy's own login address or on a host the config names for signing in."""
         parts = urlsplit(url)
-        own = (self.rewrite, f"login.{self.rewrite}") if self.rewrite else (urlsplit(self.proxy).hostname,)
+        own = (self.rewrite or urlsplit(self.proxy).hostname, f"login.{self.proxy_suffix}")
         return parts.hostname in self.login_hosts or parts.hostname in own and parts.path.rstrip("/").endswith("/login")
 
 
@@ -152,6 +154,12 @@ def _config_problem(data: dict) -> str | None:
         return "login_hosts is not a list of bare host names"
     if "resolver" in data and "{doi}" not in data["resolver"]:
         return "resolver has no {doi}"
+    for name in ("proxy", "resolver"):
+        try:
+            if name in data and not urlsplit(data[name]).hostname:
+                return f"{name} has no host"
+        except ValueError:
+            return f"{name} is not a well-formed address"
     return None
 
 
@@ -159,7 +167,15 @@ def _config_problem(data: dict) -> str | None:
 
 def _host(url: str) -> str:
     """The only part of an address that is printed: the rest can carry a token."""
-    return urlsplit(url).hostname or "(no host)"
+    try:
+        return urlsplit(url).hostname or "(no host)"
+    except ValueError:
+        return "(malformed address)"
+
+
+def _why(error: Exception) -> str:
+    """An error as it may be printed: urllib's complaints about an address quote it."""
+    return type(error).__name__ if isinstance(error, (ValueError, http.client.HTTPException)) else str(error)
 
 
 class _Checked(urllib.request.HTTPRedirectHandler):
@@ -175,9 +191,31 @@ class _Checked(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def http_get(url: str) -> tuple[int, bytes]:
-    """(status, body) of an open-access service or file, within the caps; OSError if it cannot be
-    had, signin.Refused_address for an address that is not fetched."""
+def http_get(url: str) -> tuple[int, bytes, str]:
+    """(status, body, the address that answered) of an open-access service or file, within the caps;
+    OSError if it cannot be had, signin.Refused_address for an address that is not fetched."""
+    done: list = []
+
+    def run() -> None:
+        """Fetch, keeping the answer or the error."""
+        try:
+            done.append(_get(url))
+        except BaseException as e:  # noqa: BLE001  raised again by the caller
+            done.append(e)
+
+    # a thread, because a server that drips its headers never trips a per-read timeout
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(MAX_SECONDS)
+    if not done:
+        raise OSError(f"{_host(url)} took longer than {MAX_SECONDS:.0f} s")
+    if isinstance(done[0], BaseException):
+        raise done[0]
+    return done[0]
+
+
+def _get(url: str) -> tuple[int, bytes, str]:
+    """http_get without the total time limit on headers."""
     problem = signin.url_problem(url)
     if problem:
         raise signin.Refused_address(problem)
@@ -191,9 +229,9 @@ def http_get(url: str) -> tuple[int, bytes]:
                     raise OSError(f"{_host(url)} sent a file larger than {MAX_BYTES} bytes")
                 if time.monotonic() - start > MAX_SECONDS:
                     raise OSError(f"{_host(url)} took longer than {MAX_SECONDS:.0f} s")
-            return r.status, bytes(body)
+            return r.status, bytes(body), r.geturl()
     except urllib.error.HTTPError as e:
-        return e.code, b""
+        return e.code, e.read(65536), e.url             # a block page says so in its body
 
 
 def _answered(url: str, status: int) -> None:
@@ -204,8 +242,8 @@ def _answered(url: str, status: int) -> None:
 
 def _json(url: str) -> dict | None:
     """The JSON at url, None if the service has no record."""
-    status, body = http_get(url)
-    _answered(url, status)
+    status, body, final = http_get(url)
+    _answered(final, status)
     if status == 404:
         return None
     if status != 200:
@@ -256,6 +294,19 @@ OPEN_ROUTES = (("arXiv", _arxiv), ("PubMed Central", _pmc), ("Unpaywall", _unpay
 def _publisher_host(host: str, proxy_suffix: str) -> str:
     """The host with a rewriting proxy's suffix removed and dots as hyphens, as such proxies write them."""
     return host.removesuffix("." + proxy_suffix).replace(".", "-")
+
+
+def _publisher_name(url: str, cfg: Config) -> str:
+    """Whose address url is, the same with or without the proxy's rewriting and a leading www."""
+    return _publisher_host(_host(url), cfg.proxy_suffix).removeprefix("www-")
+
+
+def _is_block_page(status: int, body: bytes) -> bool:
+    """Whether an open route got a bot check. An article page's own scripts may name one."""
+    if body.startswith(b"%PDF-") or status not in (200, 401, 503):
+        return False
+    html = body.decode("utf-8", "replace")
+    return not _Read(html).citation and any(m in html.lower() for m in BLOCK_MARKERS)
 
 
 def _is_host(host: str, domain: str) -> bool:
@@ -333,15 +384,10 @@ def _check_answer(url: str, status: int, html: str, cfg: Config, who: str) -> No
         raise Refused(Refused.NO_COPY, f"{who} has nothing there (HTTP 404)")
 
 
-def _same_site(a: str, b: str) -> bool:
-    """Whether two hosts share their last two labels."""
-    return a.split(".")[-2:] == b.split(".")[-2:]
-
-
 def pdf_url(page: signin.Page, cfg: Config, publisher: str) -> str:
-    """The PDF address for a landing page: its citation_pdf_url, else the publisher's rule."""
-    host = _host(page.url)
-    who = f"{publisher} at {host}"
+    """The PDF address for a landing page: its citation_pdf_url, else the publisher's rule. It is
+    always on the page's own host, so a page cannot send the signed-in browser elsewhere."""
+    who = f"{publisher} at {_host(page.url)}"
     _check_answer(page.url, page.status, page.html, cfg, who)
     meta = _Read(page.html).citation.get("citation_pdf_url")
     if not meta:
@@ -350,18 +396,27 @@ def pdf_url(page: signin.Page, cfg: Config, publisher: str) -> str:
             raise Refused(Refused.PUBLISHER, f"no rule for {who}: the page names no citation_pdf_url "
                                              "(if it is your library's sign-in, add the host to login_hosts)")
         return rule
-    url = urljoin(page.url, meta)
-    # a rewriting proxy leaves some meta links pointing at the publisher, outside the sign-in
-    at, to = urlsplit(page.url), urlsplit(url)
-    if at.hostname != to.hostname and _publisher_host(at.hostname or "", cfg.proxy_suffix) == \
-            _publisher_host(to.hostname or "", cfg.proxy_suffix):
-        url = urlunsplit(to._replace(scheme=at.scheme, netloc=at.netloc))
-    problem = signin.url_problem(url, cfg.trusted)
-    if not problem and not (_same_site(_host(url), host) or _host(url).endswith("." + cfg.proxy_suffix)):
-        problem = f"refused address: {_host(url)} is not the page's site"
-    if problem:
-        raise Refused(Refused.PUBLISHER, f"{who} names a PDF that will not be fetched: {problem}")
-    return url
+
+    def refuse(why: str) -> Refused:
+        """The refusal of the page's PDF address."""
+        return Refused(Refused.PUBLISHER, f"{who} names a PDF that will not be fetched: refused address: {why}")
+
+    try:
+        at = urlsplit(page.url)
+        url = urljoin(page.url, meta)
+        to = urlsplit(url)
+        to.port
+    except ValueError:
+        raise refuse("malformed") from None
+    if to.scheme not in ("http", "https") or "\\" in meta or "@" in to.netloc:
+        raise refuse("not a plain web address")
+    # the same publisher's address with or without the proxy's rewriting, and nothing else
+    if _publisher_name(url, cfg) != _publisher_name(page.url, cfg):
+        raise refuse(f"{_host(url)} is not the page's host")
+    if to.path.rstrip("/").endswith(("/login", "/logout")):
+        raise refuse("it is a sign-in or sign-out address")
+    # on the page's own host and scheme: one the browser has already checked and reached
+    return urlunsplit(to._replace(scheme=at.scheme, netloc=at.netloc))
 
 
 def _downloaded(got: signin.Download, cfg: Config, publisher: str) -> bytes:
@@ -412,10 +467,12 @@ def _from_library(doi: str, cfg: Config, publisher: str, refused: set[str]) -> b
     try:
         with _paced(), _browser(cfg).open(profile, cfg.trusted) as tab:
             page = tab.load(start)
-            if _publisher_host(_host(page.url), cfg.proxy_suffix) in refused:
+            if _publisher_name(page.url, cfg) in refused:      # the PDF is on this same host
                 raise Refused(Refused.PUBLISHER, f"{publisher} at {_host(page.url)} refused an open copy (403): "
                                                  "not asked for the PDF")
-            got = tab.get(pdf_url(page, cfg, publisher), page.url)
+            url = pdf_url(page, cfg, publisher)
+            at = urlsplit(page.url)
+            got = tab.get(url, f"{at.scheme}://{at.netloc}/")      # the origin only: a path can carry a token
             return _downloaded(got, cfg, publisher)
     except signin.Refused_address as e:
         raise Refused(Refused.PUBLISHER, f"{publisher}: {e}") from e
@@ -439,7 +496,7 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
     signin.SetupError; `say` hears each route tried."""
     reasons: list[str] = []
     asked: set[str] = set()
-    refused: set[str] = set()          # publisher-style names of hosts that answered 403
+    refused: set[str] = set()          # publisher names of hosts that answered 403 or a bot check
     unreachable = False
 
     def missed(route: str, why: str) -> None:
@@ -457,7 +514,7 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
             except (OSError, ValueError, http.client.HTTPException) as e:
                 record.append(e)
         if isinstance(record[0], Exception):
-            raise OSError(f"OpenAlex did not answer: {record[0]}")
+            raise OSError(f"OpenAlex did not answer: {_why(record[0])}")
         return record[0]
 
     for route, find in OPEN_ROUTES:
@@ -469,21 +526,23 @@ def fetch(entry: Entry, doi: str, cfg: Config, publisher: str, folder: Path,
             if not url:
                 missed(route, "no open copy listed")
                 continue
-            if url in asked or _publisher_host(_host(url), cfg.proxy_suffix) in refused:
+            if url in asked or _publisher_name(url, cfg) in refused:
                 missed(route, f"not asked again ({_host(url)})")
                 continue
             asked.add(url)
-            status, data = http_get(url)
+            status, data, final = http_get(url)
         except signin.Refused_address as e:
             missed(route, str(e))
             continue
         except (OSError, ValueError, http.client.HTTPException) as e:
             unreachable = True
-            missed(route, f"could not be reached ({e})")
+            missed(route, f"could not be reached ({_why(e)})")
             continue
-        _answered(url, status)
-        if status == 403:
-            refused.add(_publisher_host(_host(url), cfg.proxy_suffix))
+        _answered(final, status)
+        if status == 403 or _is_block_page(status, data):
+            refused.add(_publisher_name(final, cfg))          # whoever answered, after any redirect
+            missed(route, f"{_host(final)} refused (HTTP {status})")
+            continue
         if status >= 500:
             unreachable = True
         if status != 200 or not data.startswith(b"%PDF-"):
@@ -527,6 +586,9 @@ def login(cfg: Config, check_only: bool) -> None:
         """Signed in, the proxy passes the probe through to doi.org, rewritten or not."""
         if page.status in REFUSED_STATUS:
             raise Refused(Refused.PUBLISHER, f"{_host(page.url)} refused (HTTP {page.status}); not retried")
+        if page.status == 404 or page.status >= 500:
+            raise Refused(Refused.UNREACHABLE, f"{_host(page.url)} failed (HTTP {page.status}): cannot tell "
+                                               "whether you are signed in")
         if page.status != 200 or cfg.at_sign_in(page.url):
             return False
         return _is_host(_publisher_host(urlsplit(page.url).hostname or "", cfg.proxy_suffix), "doi.org")

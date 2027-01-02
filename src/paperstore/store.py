@@ -15,12 +15,17 @@ import contextlib
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import bib
+
+
+class StoreChanged(Exception):
+    """Someone else wrote the bibliography between loading and saving it."""
 
 
 class Store:
@@ -62,8 +67,16 @@ class Store:
         self.preamble, self.entries = bib.parse(self.bib_path.read_text(encoding="utf-8"))
         return self.entries
 
-    def save(self):
-        self.bib_path.write_text(bib.render(self.preamble, self.entries), encoding="utf-8", newline="\n")
+    def save(self, expect: bytes | None = None):
+        """Write the bibliography in one step; StoreChanged if it no longer holds `expect`."""
+        target = self.bib_path.resolve()
+        new = target.with_name(".references.bib.new")
+        new.write_text(bib.render(self.preamble, self.entries), encoding="utf-8", newline="\n")
+        shutil.copymode(target, new)
+        if expect is not None and target.read_bytes() != expect:
+            new.unlink()
+            raise StoreChanged("references.bib changed while this was saving: nothing written, run it again")
+        os.replace(new, target)
 
     def entry(self, key):
         for e in self.entries:

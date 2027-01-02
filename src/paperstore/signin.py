@@ -102,30 +102,53 @@ class Browser(Protocol):
         """Show a window at url and wait until it is closed; False if it had to be closed at the timeout."""
 
     def open(self, profile: ProfileDir, trusted: Sequence[str] = ()) -> ContextManager[Tab]:
-        """A session without a window on the profile. It goes only to public web addresses and to the
-        `trusted` hosts (a name, or .suffix), checked at every redirect."""
+        """A session without a window on the profile. The page it loads or downloads, its frames and
+        every redirect of them go only to public web addresses and to the `trusted` hosts (a name, or
+        .suffix), and it opens no windows. A page's images, scripts and requests are not checked."""
 
 
 def is_public(host: str) -> bool:
-    """False if host is, or resolves to, a private, loopback or otherwise local address."""
+    """False if host is, or resolves to, an address that is not a public unicast one; OSError if it
+    does not resolve."""
     import ipaddress
     import socket
-    try:
-        found = socket.getaddrinfo(host, None)
-    except OSError:
-        return True             # a name that does not resolve reaches nothing: the request will say so
-    return all(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in found)
+    for found in socket.getaddrinfo(host, None):
+        ip = ipaddress.ip_address(found[4][0].split("%")[0])
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip.version == 6 and ip in ipaddress.ip_network("64:ff9b::/96"):      # NAT64: judge the IPv4 behind it
+            ip = ipaddress.ip_address(int(ip) & 0xffffffff)
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
 
 
 def url_problem(url: str, trusted=()):
-    """Why url, taken from a page or a service, will not be fetched, or None."""
+    """Why url, taken from a page or a service, will not be fetched, or None; OSError if its host
+    does not resolve. The host must be spelt plainly: nothing here decodes it as a fetcher might."""
+    import re
     from urllib.parse import urlsplit
-    parts = urlsplit(url)
-    host = parts.hostname or ""
+    try:
+        parts = urlsplit(url)
+        parts.port
+    except ValueError:
+        return "refused address: malformed"
+    host = (parts.hostname or "").rstrip(".")
     if parts.scheme not in ("http", "https") or not host:
         return f"refused address: {parts.scheme or 'no'} scheme, only http and https are fetched"
-    if any(host == t or t.startswith(".") and host.endswith(t) for t in trusted):
-        return None
+    if "\\" in url.split("?")[0] or "@" in parts.netloc:       # browsers and Python read these differently
+        return "refused address: a backslash or a user name in the address"
+    plain = r"[0-9a-f:.]+" if ":" in host else r"[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*"
+    if not re.fullmatch(plain, host):
+        return "refused address: not a plain host name"
+    for t in trusted:
+        if host == t:
+            return None
+        if t.startswith(".") and host.endswith(t):
+            label = host[:-len(t)]
+            if label == "localhost" or re.fullmatch(r"\d+(-\d+){3}", label):
+                return f"refused address: {host} is a local or numeric address through the proxy"
+            return None
     if not is_public(host):
         return f"refused address: {host} is not a public host"
     return None
@@ -140,8 +163,11 @@ def make_profile(profile: ProfileDir, forbidden: Sequence[str] = (".git",)) -> P
     # Chromium drops session cookies when it closes unless it is to restore the last session,
     # and a library proxy's sign-in is a session cookie.
     prefs = profile / "Default" / "Preferences"
-    data = json.loads(prefs.read_text(encoding="utf-8")) if prefs.exists() else {}
-    data.setdefault("session", {})["restore_on_startup"] = 1
+    try:
+        data = json.loads(prefs.read_text(encoding="utf-8")) if prefs.exists() else {}
+        data.setdefault("session", {})["restore_on_startup"] = 1
+    except (ValueError, AttributeError, TypeError) as e:
+        raise SetupError(f"{prefs} is damaged: delete it and sign in again") from e
     prefs.parent.mkdir(mode=0o700, exist_ok=True)
     prefs.write_text(json.dumps(data), encoding="utf-8")
     return profile
@@ -197,6 +223,7 @@ with sync_playwright() as p:
         print(json.dumps(p.chromium.executable_path))
         sys.exit(0)
     c = p.chromium.launch_persistent_context(profile, headless=True, channel="chromium")
+    c.add_init_script("window.open = () => null")     # a new window's requests would not be checked
     print(json.dumps({"ready": True}), flush=True)
     for line in sys.stdin:
         a = json.loads(line)
@@ -205,17 +232,28 @@ with sync_playwright() as p:
         seen, got = [], {}
         main = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
 
+        def fail(rid, reason):
+            try:
+                cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": reason})
+            except Error:
+                pass                          # the request is already gone
+
         def paused(e):
-            rid, url = e["requestId"], e["request"]["url"]
+            rid, url, mine = e["requestId"], e["request"]["url"], e["frameId"] == main
             status = e.get("responseStatusCode")
             try:
                 if status is None and "responseErrorReason" not in e:
-                    problem = url_problem(url, a["trusted"])
+                    try:
+                        problem = url_problem(url, a["trusted"])
+                    except OSError:
+                        if mine:
+                            got["failed"] = "a host name did not resolve"
+                        return fail(rid, "NameNotResolved")
                     if problem:
-                        got["refused"] = problem
-                        cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
-                        return
-                elif a["op"] == "get" and e["frameId"] == main and status is not None and not 300 <= status < 400:
+                        if mine:              # a refused frame (an advertisement) is only left out
+                            got["refused"] = problem
+                        return fail(rid, "BlockedByClient")
+                elif a["op"] == "get" and mine and status is not None and not 300 <= status < 400:
                     stream = cdp.send("Fetch.takeResponseBodyAsStream", {"requestId": rid})["stream"]
                     body, start = bytearray(), time.monotonic()
                     while True:
@@ -231,12 +269,25 @@ with sync_playwright() as p:
                         if piece["eof"]:
                             got["file"] = {"url": url, "status": status, "body": base64.b64encode(body).decode()}
                             break
-                    cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "Aborted"})
-                    return
+                    return fail(rid, "Aborted")
                 cdp.send("Fetch.continueRequest", {"requestId": rid})
-            except Error as err:
-                got.setdefault("failed", str(err).splitlines()[0])
+            except Exception as err:          # nothing a page does may end the driver
+                got.setdefault("failed", type(err).__name__)
+                fail(rid, "Failed")
 
+        def received(e):
+            taken[0] += e["dataLength"]
+            if taken[0] > a["max_bytes"] and "failed" not in got:
+                got["failed"] = "the page is larger than %d bytes" % a["max_bytes"]
+                try:
+                    cdp.send("Page.stopLoading")
+                except Error:
+                    pass
+
+        taken = [0]
+        if a["op"] == "load":
+            cdp.on("Network.dataReceived", received)
+            cdp.send("Network.enable")
         cdp.on("Fetch.requestPaused", paused)
         stages = ["Request", "Response"] if a["op"] == "get" else ["Request"]
         cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document", "requestStage": s} for s in stages]})
@@ -263,8 +314,8 @@ with sync_playwright() as p:
                 out = {"url": pg.url, "status": seen[-1], "html": html}
                 if len(html) > a["max_bytes"]:
                     out = {"error": "the page is larger than %d bytes" % a["max_bytes"]}
-        except Error as err:
-            out = {"error": host_only(str(err).splitlines()[0])}
+        except Exception as err:
+            out = {"error": host_only((str(err) or type(err).__name__).splitlines()[0])}
         pg.close()
         print(json.dumps(out), flush=True)
     c.close()

@@ -10,7 +10,7 @@ import urllib.request
 import pymupdf
 import pytest
 
-from fake_library import LOGIN_HOST, LOGIN_PAGE, SUFFIX, FakeBrowser, FakeLibrary
+from fake_library import LOGIN_HOST, LOGIN_PAGE, SUFFIX, FakeBrowser, FakeLibrary, FakeTab
 from paperstore import library, records, signin
 from paperstore.cli import main
 
@@ -53,10 +53,10 @@ def web(monkeypatch):
     pages = {}
 
     def get(url):
-        for prefix, (status, body) in pages.items():
+        for prefix, answer in pages.items():
             if url.startswith(prefix):
-                return status, body
-        return 404, b""
+                return answer if len(answer) == 3 else (*answer, url)
+        return 404, b"", url
     monkeypatch.setattr(library, "http_get", get)
     monkeypatch.setattr(records, "fetch", lambda doi: dict(RECORD))
     return pages
@@ -159,7 +159,7 @@ def test_library_route_files_a_pdf(home, lib, web, pauses, store, capsys):
     (dict(pdf=(200, LOGIN_PAGE.encode())), 78, "not a PDF"),
     (dict(pdf=(200, b"<html>an abstract</html>")), 78, "not a PDF"),
     (dict(pdf=(200, b"%PDF-1.4 broken")), 78, "cannot be read"),
-    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "neither the DOI nor the title"),
+    (dict(pdf=(200, a_pdf("Some other work entirely"))), 78, "title of"),
     (dict(landing=(200, '<html><meta name="citation_title" content="t"></html>')), 77, "no rule"),
     (dict(landing=(200, "<html><p>welcome</p></html>")), 77, "Invented Press"),
     (dict(landing=(403, "<html>Forbidden</html>")), 77, "Invented Press"),
@@ -365,10 +365,14 @@ def test_rewrite_lapsed_sign_in(home, lib, web, pauses, store, capsys, extra, pa
     assert run(None, capsys, "library-login", "--check")[0] == 75
 
 
-def test_named_login_host_as_the_pdf_answer(home, lib, web, pauses, store, capsys):
+def test_a_session_that_lapses_before_the_pdf(home, lib, web, pauses, store, capsys, monkeypatch):
     configure(home, lib, NAMED_LOGIN, REWRITE)
-    lib.landing = (200, f'<meta name="citation_pdf_url" content="https://{LOGIN_HOST}/app/start">')
-    lib.login_page = SSO_PAGE
+    lib.login_page, real = SSO_PAGE, FakeTab.get
+
+    def get(tab, url, referer):
+        lib.signed_in = False
+        return real(tab, url, referer)
+    monkeypatch.setattr(FakeTab, "get", get)
     assert run(store, capsys, "add", DOI, "--library")[0] == 75
 
 

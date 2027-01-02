@@ -101,6 +101,10 @@ def set_field(entry, name, value):
         if not where:
             raise ValueError(f"{entry.key}: cannot find its {name} field to replace")
         i, j = where[-1]
+        after = entry.raw[start + j:-1].lstrip()
+        if after and after[0] != ",":
+            raise ValueError(f"{entry.key}: its {name} field is joined or quoted in a way that cannot be "
+                             "replaced; edit it by hand")
         entry.raw = entry.raw[:start + i] + "{" + value + "}" + entry.raw[start + j:]
     else:
         entry.raw = entry.raw[:-1].rstrip().rstrip(",") + f",\n  {line}\n}}"

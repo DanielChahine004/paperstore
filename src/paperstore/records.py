@@ -9,13 +9,17 @@ import json
 import re
 import unicodedata
 import urllib.request
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 from .bib import Entry, plain
 
 KEEP = ("type", "title", "container-title", "volume", "issue", "page", "article-number", "issued",
         "published-print", "published-online", "author", "publisher", "version", "ISSN", "ISBN", "DOI", "URL")
-USER_AGENT = "paperstore/" + version("paperstore")      # every plain request says who it is
+try:
+    _VERSION = version("paperstore")
+except PackageNotFoundError:                             # run from the source folder, not installed
+    _VERSION = "source"
+USER_AGENT = "paperstore/" + _VERSION                    # every plain request says who it is
 
 
 def fetch(doi):

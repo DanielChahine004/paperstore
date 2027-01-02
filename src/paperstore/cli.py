@@ -41,7 +41,7 @@ import tempfile
 from pathlib import Path
 
 from . import bib, library, pdf, pointers, records, signin
-from .store import Store, me, new_id, now
+from .store import Store, StoreChanged, me, new_id, now
 
 
 def _store(args):
@@ -85,28 +85,43 @@ def _staging(s):
         yield Path(tmp)
 
 
-def _file_pdf(s, e, src, force=False):
-    """Copy src in as the entry's PDF, with its thumbnail. Everything is checked in a scratch folder
-    first, so a refused file leaves nothing behind and replaces nothing."""
-    dest = s.pdf_path(e.key)
-    if dest.exists() and dest.resolve() != src.resolve():
-        sys.exit(f"{s.pdf_field(e.key)} already exists: not replaced")
-    with _staging(s) as tmp:
-        staged, thumb = tmp / f"{e.key}.pdf", tmp / "thumb.jpg"
-        shutil.copyfile(src, staged)
-        if not staged.read_bytes().startswith(b"%PDF"):
-            sys.exit(f"{src} is not a PDF")
-        try:
-            problem = pdf.identity_problem(staged, e, tmp)
-            pdf.thumbnail(staged, thumb)
-        except (RuntimeError, ValueError, IndexError) as err:      # what a broken file raises
-            sys.exit(f"{src} cannot be read as a PDF ({err}): not added")
-        if problem and not force:
-            sys.exit(problem + "\nnot added; check the file, or pass --force if it is right")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        s.thumbs.mkdir(parents=True, exist_ok=True)
-        os.replace(staged, dest)
-        os.replace(thumb, s.thumbs / f"{e.key}.jpg")
+def _stage_pdf(e, src, tmp, force=False):
+    """A copy of src and its thumbnail in tmp, checked to be the entry's paper: everything that takes
+    time happens here, before the store is locked, and a refused file leaves nothing behind."""
+    staged, thumb = tmp / "staged.pdf", tmp / "thumb.jpg"
+    shutil.copyfile(src, staged)
+    if not staged.read_bytes().startswith(b"%PDF"):
+        sys.exit(f"{src} is not a PDF")
+    try:
+        problem = pdf.identity_problem(staged, e, tmp)
+        pdf.thumbnail(staged, thumb)
+    except (RuntimeError, ValueError, IndexError) as err:      # what a broken file raises
+        sys.exit(f"{src} cannot be read as a PDF ({err}): not added")
+    if problem and not force:
+        sys.exit(problem.replace("staged.pdf", src.name) + "\nnot added; check the file, or pass --force if it is right")
+    return staged, thumb
+
+
+def _commit(s, key, seen, staged=None, src=None):
+    """Move a staged PDF into place and save the bibliography, which held `seen` when it was loaded.
+    Refused whole if the PDF's place is taken or the bibliography has changed since."""
+    moved = []
+    if staged:
+        dest, thumb = s.pdf_path(key), s.thumbs / f"{key}.jpg"
+        if dest.exists() and dest.resolve() != src.resolve():
+            sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
+        for new, place in zip(staged, (dest, thumb)):
+            place.parent.mkdir(parents=True, exist_ok=True)
+            existed = place.exists()
+            os.replace(new, place)
+            if not existed:
+                moved.append(place)
+    try:
+        s.save(expect=seen)
+    except StoreChanged as err:
+        for place in moved:
+            place.unlink()
+        sys.exit(str(err))
 
 
 def _library_config(args):
@@ -149,6 +164,8 @@ def _new_key(s, c, asked):
         return records.make_key(c, taken)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", asked):
         sys.exit(f"--key {asked!r}: a key is letters, digits, - and _ only")
+    if re.fullmatch(r"(?i)con|prn|aux|nul|com\d|lpt\d", asked):
+        sys.exit(f"--key {asked}: Windows cannot name a file that")
     if asked.lower() in {k.lower() for k in taken}:
         sys.exit(f"--key {asked}: references.bib already has that key")
     return asked
@@ -169,15 +186,15 @@ def cmd_add(s, args):
         src = Path(args.pdf) if args.pdf else None
         if cfg:
             src, route = _fetch(s, records.make_entry(key, c), doi, cfg, c, tmp)
+        staged = _stage_pdf(records.make_entry(key, c), src, tmp, args.force) if src else None
         with s.lock():
+            seen = s.bib_path.read_bytes()
             s.load()                                # others may have written while we fetched
             _refuse_known(s, doi)
             key = _new_key(s, c, args.key)
             e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
-            if src:
-                _file_pdf(s, e, src, args.force)
             s.entries = bib.insert(s.entries, e)
-            s.save()
+            _commit(s, key, seen, staged, src)
             s.save_records({**s.records(), doi.lower(): c})
     if cfg:
         print(f"filed {s.pdf_field(key)} via {route}")
@@ -213,13 +230,17 @@ def cmd_attach(s, args):
         src = Path(args.pdf) if args.pdf else None
         if cfg:
             src, route = _fetch(s, e, e.doi, cfg, s.records().get(e.doi, {}), tmp)
+        staged = _stage_pdf(e, src, tmp, args.force)
         with s.lock():
+            seen = s.bib_path.read_bytes()
             s.load()                                # others may have written while we fetched
             e = _entry_without_pdf(s, e.key)
             field = s.pdf_field(e.key)
-            bib.set_field(e, "file", field)         # raises before anything is filed
-            _file_pdf(s, e, src, args.force)
-            s.save()
+            try:
+                bib.set_field(e, "file", field)     # raises before anything is filed
+            except ValueError as err:
+                sys.exit(str(err))
+            _commit(s, e.key, seen, staged, src)
     if cfg:
         print(f"filed {field} via {route}")
     print(f"attached {field} to {e.key}" + ("  (now remove its nopdf field)" if "nopdf" in e.fields else ""))
@@ -240,16 +261,17 @@ def cmd_library_login(args):
 
 
 def cmd_fetch(s, args):
-    recs, n = s.records(), 0
+    recs, n, fetched = s.records(), 0, {}
     for e in s.entries:
         if e.doi and (args.refresh or e.doi not in recs):
             try:
-                recs[e.doi] = records.fetch(e.doi)
+                recs[e.doi] = fetched[e.doi] = records.fetch(e.doi)
                 n += 1
                 print("fetched", e.key, e.doi)
             except Exception as err:  # noqa: BLE001  a dead DOI is reported, not fatal
                 print(f"  {e.key}: {e.doi} did not resolve ({err})")
-    s.save_records(recs)
+    with s.lock():
+        s.save_records({**s.records(), **fetched})      # keep what others wrote while we fetched
     print(f"{n} record(s) fetched")
 
 

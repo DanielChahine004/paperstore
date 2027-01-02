@@ -50,17 +50,15 @@ REFERENCES = re.compile(r"^\s*(?:(?:\d+\.?\s*)?(?:references|bibliography)\s*$|\
 
 def identity_problem(path, entry, cache_dir, fetched=False):
     """Why this PDF may not be the entry's paper, or None: its first two pages must carry
-    the DOI or the start of the title. A `fetched` file was chosen by no person, so what its
-    reference list says does not count: citing a paper is not being it."""
+    the DOI or the start of the title. A `fetched` file was chosen by no person, and citing a
+    paper is not being it: its first page, above any reference list, must carry the title."""
     pages = pages_text(path, cache_dir)
     if not pages:
         return f"{path.name}: no pages"
-    head = "\n".join(pages[:2])
-    if fetched:
-        head = REFERENCES.split(head)[0]
+    head = REFERENCES.split(pages[0])[0] if fetched else "\n".join(pages[:2])
     if not head.strip():
         return f"{path.name}: no text layer on its first pages (a scan?); cannot check it is {entry.key}"
-    if entry.doi and norm(entry.doi) in norm(head):
+    if not fetched and entry.doi and norm(entry.doi) in norm(head):
         return None
     from .bib import plain
     title, text = plain(entry.fields.get("title", ""))[:40], plain(head)
@@ -68,6 +66,8 @@ def identity_problem(path, entry, cache_dir, fetched=False):
         return None
     if title and len(title) >= 20 and _near(title, text):   # a scan's OCR misreads a letter or two
         return None
+    if fetched:
+        return f"{path.name}: the title of {entry.key} is not on its first page"
     return f"{path.name}: neither the DOI nor the title of {entry.key} is on its first two pages"
 
 
