@@ -50,15 +50,23 @@ def pages_text(path, cache_dir):
 # list or a reference list also shows the title.
 
 # a kind of work that is about another one
-KIND = (r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|addend(?:um|a)|"
-        r"repl(?:y|ies)|response|comments?|supporting|supplement(?:al|ary)?)\b")
-# a subtitle that makes the title another work's
-OTHER_SUBTITLE = re.compile(r"\W*(?:(?:a|an|the|authors?\W?s?)\s+)*(?:" + KIND + r"|part\s+(?:\d+|[ivx]+)\b)", re.I)
-# a line that is only this says what the file is, whatever title it carries
-KIND_LINE = re.compile(r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|addend(?:um|a)|comments?|reply|"
-                       r"response|(?:electronic )?(?:supporting|supplementa(?:ry|l))(?: online)? "
-                       r"(?:information|materials?|data))\W*", re.I)
-LABEL = re.compile(r"(?:^|(?<=\s))\[(?!\s*" + KIND + r")[^\W\d_]+(?: [^\W\d_]+){0,2}\](?=\s|$)", re.I)    # [Invited]
+KIND = (r"(?:erratum|errata|corrigend(?:um|a)|corrections?|retract(?:ion|ed)|addend(?:um|a)|repl(?:y|ies)|response|"
+        r"comments?|commentary|expression of concern|discussion of|book review|peer review file|referee report|"
+        r"supporting|supplement(?:al|ary)?|si appendix|appendix|online resource)\b")
+# a line that starts with one, after "Author", "Publisher" or "Electronic"
+KIND_START = re.compile(r"\W*(?:(?:authors?(?:['’]s?)?|publisher(?:['’]s)?|electronic)\s+)?(" + KIND + ")", re.I)
+# a title that says it is of that kind itself ("Correction: X"), not one that only begins with the word
+OWN_KIND = re.compile(KIND_START.pattern + r"(?=\s*(?:$|[:.—–]|(?:to|on|for|note|notice|information|materials?|data)\b)|(?<=retraction)\s+of\b)",
+                      re.I)
+SHORT_LINE = 60         # below the title, a longer line that starts with a kind is running text
+# a subtitle that makes the title another work's: a kind, or a part's name or number
+OTHER_SUBTITLE = re.compile(
+    r"\W*(?:(?:a|an|the|short|published|authors?(?:['’]s?)?|publisher(?:['’]s)?|electronic)\s+)*"
+    r"(?:" + KIND + r"|discussion\b|rejoinder\b|critique\b|part\b|(?-i:[IVXL]+|[B-HJ-Z])(?![\w-]))|(?-i:\W*A\W*$)", re.I)
+SHORT_TITLE = 20        # fewer letters and digits than this allow no subtitle unless the page states the DOI
+LABEL = re.compile(r"(?:^|(?<=\s))\[(?:invited(?: paper)?|review|letter|open access)\](?=\s|$)", re.I)
+# a raised span that may be dropped from a title: symbols, the first footnote's number or one letter
+FOOTNOTE = re.compile(r"[\W_]*(?:1|[a-h])?[\W_]*")
 COLON = re.compile(r":\s")
 ANY_DOI = re.compile(r"\b10\.\d{4,9}/\S")
 MARKUP = re.compile(r"</?(?:i|b|u|em|strong|sup|sub|scp|sc|tt|inf|span|title|math|mi|mn|mo|mrow|msub|msup|mtext|"
@@ -89,57 +97,99 @@ def _title_forms(text):
     """(the whole title, the part before a subtitle's colon or None), both as _letters gives them."""
     text = LABEL.sub("", unicodedata.normalize("NFKC", text).strip()).strip()
     head, *tail = COLON.split(text, maxsplit=1)
-    if not tail or OTHER_SUBTITLE.match(tail[0]) or OTHER_SUBTITLE.match(head):
+    if not tail or OTHER_SUBTITLE.match(tail[0]) or OWN_KIND.match(head):
         return _letters(text), None
     return _letters(text), _letters(head)
 
 
+def _lines(page):
+    """(block number, line) of the page's lines of level text."""
+    return [(number, line) for number, block in enumerate(page.get_text("dict")["blocks"])
+            for line in block.get("lines", []) if line["dir"][0] > 0.9]
+
+
+def _text(line):
+    return "".join(s["text"] for s in line["spans"]).strip()
+
+
+def _unmarked(line):
+    """The line's text without its raised footnote marks. A subscript, or a raised number other
+    than 1, is part of the title."""
+    spans = [s for s in line["spans"] if s["text"].strip()]
+    base = max(spans, key=lambda s: s["size"])["origin"][1]
+    kept, before = [], ""
+    for s in line["spans"]:
+        raised = s["flags"] & pymupdf.TEXT_FONT_SUPERSCRIPT or s["origin"][1] < base - 0.1 * s["size"]
+        if not (raised and before[-1:].strip() and FOOTNOTE.fullmatch(s["text"].strip())):
+            kept.append(s["text"])
+        before = s["text"]
+    return "".join(kept)
+
+
 def _title_block(page):
-    """The page's title as set: its first run of lines in the largest type, with and without the
-    footnote marks of one or two characters. Where the whole page is one size, type marks out no
-    title, and it is the first text block. Turned text (a margin stamp) and single letters (a
-    drop capital) are not titles."""
-    lines = []                                                     # (block number, size, spans)
-    for number, block in enumerate(page.get_text("dict")["blocks"]):
-        for line in block.get("lines", []):
-            spans = [s for s in line["spans"] if s["text"].strip()]
-            if line["dir"][0] > 0.9 and len("".join(s["text"] for s in spans).strip()) > 1:
-                lines.append((number, max(s["size"] for s in spans), line["spans"]))
+    """The page's title as set: its first run of lines in the largest type (single letters, a drop
+    capital, are not titles). Where the whole page is one size, type marks out no title, and it is
+    the first text block."""
+    lines = [(number, max(s["size"] for s in line["spans"] if s["text"].strip()), line)
+             for number, line in _lines(page) if len(_text(line)) > 1]
     if not lines:
-        return "", ""
+        return []
     largest = max(size for _, size, _ in lines) - 0.5
     first = next(i for i, (_, size, _) in enumerate(lines) if size >= largest)
     run = [lines[first]]
     flat = all(size >= largest for _, size, _ in lines)
-    for number, size, spans in lines[first + 1:]:
+    for number, size, line in lines[first + 1:]:
         if (number != run[0][0]) if flat else (size < largest):
             break
-        run.append((number, size, spans))
-    whole, bare = [], []
-    for _, size, spans in run:
-        texts = [s["text"] for s in spans]
-        whole.append("".join(texts))
-        bare.append("".join(
-            t for i, (s, t) in enumerate(zip(spans, texts))
-            if not (i and texts[i - 1][-1:].strip() and (s["flags"] & pymupdf.TEXT_FONT_SUPERSCRIPT or s["size"] < 0.85 * size)
-                    and 0 < sum(c.isalnum() for c in t) <= 2)))
-    return "\n".join(whole), "\n".join(bare)
+        run.append((number, size, line))
+    return [line for _, _, line in run]
 
 
-def _is_titled(page, title):
+def _is_titled(page, title, doi_stated):
     """Whether the page's title is `title`, allowing a subtitle after a colon on one side."""
+    block = _title_block(page)
+    if not block:
+        return False
     whole, head = _title_forms(title)
-    for block in _title_block(page):
-        found, found_head = _title_forms(block)
-        if found and (found in (whole, head) or found_head == whole):
+    subtitles = len(whole) >= SHORT_TITLE or doi_stated
+    for found in ("\n".join(map(_text, block)), "\n".join(map(_unmarked, block))):
+        found, found_head = _title_forms(found)
+        if found and (found == whole or subtitles and (found == head or found_head == whole)):
             return True
     return False
 
 
+def _kind(word):
+    """The kind a word names, one for its spellings."""
+    for family, starts in (("correction", ("errat", "corri", "correc")), ("reply", ("repl", "respons")),
+                           ("supplement", ("support", "supplem", "si ", "append", "online"))):
+        if word.lower().startswith(starts):
+            return family
+    return word.lower()[:7]
+
+
+def _says_another_kind(page, title, cover):
+    """Whether a line says the file is a supplement, correction, reply or the like, and the record's
+    title does not say so. Above the title, and anywhere on a cover sheet, starting with the kind is
+    enough; below the title the line must also be short and capitalised, as a heading is."""
+    own = {_kind(m[1]) for part in re.split(r"[:.—–]", title) if (m := OWN_KIND.match(part))}
+    block = _title_block(page)
+    top = min(line["bbox"][1] for line in block)
+    lines = [(line, line["bbox"][1] < top - 1) for _, line in _lines(page) if line not in block]
+    lines += [(line, True) for _, line in _lines(cover)] if cover else []
+    for line, above in lines:
+        text = _text(line)
+        found = KIND_START.match(text)
+        if found and _kind(found[1]) not in own:
+            if above or len(text) < SHORT_LINE and not re.sub(r"^\W+", "", text)[:1].islower():
+                return True
+    return False
+
+
 def _states_doi(text, doi):
-    """Whether text holds this DOI (possibly broken over lines) with no letter or digit after it."""
+    """Whether text holds this DOI (possibly broken over lines) and not a longer one beginning so."""
     text = unicodedata.normalize("NFKC", text).translate(DASHES)
-    return bool(doi) and bool(re.search(r"\s*".join(map(re.escape, doi)) + r"(?![^\W_])", text, re.I))
+    return bool(doi) and bool(re.search(r"\s*".join(map(re.escape, doi)) + r"(?![._\-/(]*[^\W_])", text, re.I))
 
 
 def _fetched_problem(path, entry):
@@ -148,18 +198,18 @@ def _fetched_problem(path, entry):
     if not _letters(title):
         return "could not check it: the entry has no title to compare"
     with pymupdf.open(path) as doc:
-        page = doc[0]
+        page, cover = doc[0], None
         cover_has_doi = _states_doi(page.get_text(), entry.doi)
-        if not _is_titled(page, title):
+        if not _is_titled(page, title, cover_has_doi):
             # a repository's cover sheet states the DOI, and the paper starts on the next page
-            if not (cover_has_doi and len(doc) > 1 and _is_titled(doc[1], title)):
+            if not (cover_has_doi and len(doc) > 1 and _is_titled(doc[1], title, True)):
                 return "the largest type on its first page is not its title"
-            page = doc[1]
+            page, cover = doc[1], page
         text = page.get_text()
-    if entry.doi and not cover_has_doi and not _states_doi(text, entry.doi) and ANY_DOI.search(text):
-        return "its title page states another DOI"
-    if not re.search(KIND, title, re.I) and any(KIND_LINE.fullmatch(line.strip()) for line in text.split("\n")):
-        return "its title page says it is a supplement, correction or comment"
+        if entry.doi and not _states_doi(text, entry.doi) and ANY_DOI.search(text):
+            return "its title page states another DOI"
+        if _says_another_kind(page, title, cover):
+            return "it says it is a supplement, correction, reply or the like"
     return None
 
 

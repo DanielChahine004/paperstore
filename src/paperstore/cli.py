@@ -6,6 +6,8 @@
     paperstore library-login [--check]     sign in to your library in a window; --check says whether you are
     paperstore fetch [--refresh]           cache the record of every DOI in the bibliography
     paperstore check [--fix] [--live]      everything below holds, or say what does not
+    paperstore check --fetched             the fetched PDFs nobody has looked at
+    paperstore seen KEY                    mark KEY's fetched PDF as looked at
     paperstore search REGEX [-k KEY]       which papers and pages say this
     paperstore text KEY [-p PAGE]          a paper's text, page by page
     paperstore info KEY                    its entry, PDF and annotations
@@ -102,6 +104,49 @@ def _stage_pdf(e, src, tmp, force=False, fetched=False):
     return staged, thumb
 
 
+def _replace(place, data):
+    """Give the file these bytes in one step: a write that fails leaves it as it was."""
+    new = place.with_name(f".{place.name}.new")
+    try:
+        new.write_bytes(data)
+        os.replace(new, place)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+# `pdf_from` = {<route or "by hand"> <date>[, seen <date>]}: where a PDF no person chose came from
+def _today():
+    return now()[:10]
+
+
+def _mark_source(e, route):
+    """Record on the entry where its new PDF came from; one a person gave has been looked at."""
+    if route:
+        bib.set_field(e, "pdf_from", f"{route.removeprefix('the ').lower()} {_today()}")
+    elif "pdf_from" in e.fields:
+        bib.set_field(e, "pdf_from", f"by hand {_today()}, seen {_today()}")
+
+
+def _unseen(s):
+    """One line for each fetched PDF nobody has looked at."""
+    return [f"{e.key}: {e.fields['file']} fetched from {e.fields['pdf_from']}, not looked at (then: paperstore seen {e.key})"
+            for e in s.entries
+            if "pdf_from" in e.fields and ", seen " not in e.fields["pdf_from"] and (f := s.pdf(e)) and f.is_file()]
+
+
+def cmd_seen(s, args):
+    with s.lock():
+        seen = s.bib_path.read_bytes()
+        s.load()
+        e = s.entry(args.key)
+        if "pdf_from" not in e.fields:
+            sys.exit(f"{e.key} has no fetched PDF to mark")
+        if ", seen " not in e.fields["pdf_from"]:
+            bib.set_field(e, "pdf_from", f"{e.fields['pdf_from']}, seen {_today()}")
+            _commit(s, e.key, seen)
+    print(f"{e.key}: {e.fields['pdf_from']}")
+
+
 def _commit(s, key, seen, staged=None, src=None):
     """Move a staged PDF into place and save the bibliography, which held `seen` when it was loaded.
     Refused whole if the PDF's place is taken or the bibliography has changed since."""
@@ -111,7 +156,10 @@ def _commit(s, key, seen, staged=None, src=None):
             dest, thumb = s.pdf_path(key), s.thumbs / f"{key}.jpg"
             if dest.exists() and dest.resolve() != src.resolve():
                 sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
-            for new, place in zip(staged, (dest, thumb)):
+            moves = list(zip(staged, (dest, thumb)))
+            if dest.exists():                       # the user's own file, already in its place
+                moves = moves[1:]
+            for new, place in moves:
                 place.parent.mkdir(parents=True, exist_ok=True)
                 held = place.read_bytes() if place.exists() else None
                 os.replace(new, place)
@@ -122,7 +170,7 @@ def _commit(s, key, seen, staged=None, src=None):
             if held is None:
                 place.unlink()
             else:
-                place.write_bytes(held)
+                _replace(place, held)
         if isinstance(err, StoreChanged):
             sys.exit(str(err))
         raise
@@ -189,7 +237,7 @@ def cmd_add(s, args):
     if with_pdf and s.pdf_path(key).exists() and not (args.pdf and Path(args.pdf).resolve() == s.pdf_path(key).resolve()):
         sys.exit(f"{s.pdf_field(key)} already exists: not replaced")
     with _staging(s) as tmp:
-        src = Path(args.pdf) if args.pdf else None
+        src, route = Path(args.pdf) if args.pdf else None, None
         if cfg:
             src, route = _fetch(s, records.make_entry(key, c), doi, cfg, c, tmp, f"add {doi}")
         staged = _stage_pdf(records.make_entry(key, c), src, tmp, args.force, fetched=bool(cfg)) if src else None
@@ -199,6 +247,7 @@ def cmd_add(s, args):
             _refuse_known(s, doi)
             key = _new_key(s, c, args.key)
             e = records.make_entry(key, c, pdf=s.pdf_field(key) if with_pdf else None)
+            _mark_source(e, route)
             s.entries = bib.insert(s.entries, e)
             _commit(s, key, seen, staged, src)
             s.save_records({**s.records(), doi.lower(): c})
@@ -233,7 +282,7 @@ def cmd_attach(s, args):
     if cfg and not e.doi:
         sys.exit(f"{e.key} has no DOI to fetch by: use --pdf")
     with _staging(s) as tmp:
-        src = Path(args.pdf) if args.pdf else None
+        src, route = Path(args.pdf) if args.pdf else None, None
         if cfg:
             src, route = _fetch(s, e, e.doi, cfg, s.records().get(e.doi, {}), tmp, f"attach {e.key}")
         staged = _stage_pdf(e, src, tmp, args.force, fetched=bool(cfg))
@@ -244,6 +293,7 @@ def cmd_attach(s, args):
             field = s.pdf_field(e.key)
             try:
                 bib.set_field(e, "file", field)     # raises before anything is filed
+                _mark_source(e, route)
             except ValueError as err:
                 sys.exit(str(err))
             _commit(s, e.key, seen, staged, src)
@@ -441,6 +491,11 @@ def _check_notes(s, fix):
 
 
 def cmd_check(s, args):
+    if args.fetched:
+        if args.fix or args.live:
+            sys.exit("check --fetched only lists: it takes neither --fix nor --live")
+        print("\n".join(_unseen(s)) or "every fetched PDF has been looked at")
+        return
     problems = _check_bib(s) + _check_files(s) + _check_thumbs(s, args.fix) + _check_notes(s, args.fix) + _check_figures(s, args.fix)
     if args.live:
         recs = s.records()
@@ -454,6 +509,8 @@ def cmd_check(s, args):
     n_notes = sum(len(v) for v in s.all_notes().values())
     for p in problems:
         print(p)
+    if unseen := _unseen(s):
+        print(f"{len(unseen)} fetched PDF(s) not looked at (paperstore check --fetched)")
     print(f"{len(s.entries)} entries, {len(list(s.pdf_dir.glob('*.pdf')))} PDFs, {n_notes} annotations: "
           + (f"{len(problems)} problem(s)" if problems else "all checks pass"))
     sys.exit(1 if problems else 0)
@@ -716,9 +773,13 @@ def main(argv=None):
     a = sub.add_parser("fetch", help="cache DOI records")
     a.add_argument("--refresh", action="store_true")
 
-    a = sub.add_parser("check", help="check the store")
+    a = sub.add_parser("check", help="check the store", allow_abbrev=False)
     a.add_argument("--fix", action="store_true", help="re-anchor annotations whose boxes or context moved; make missing thumbnails")
     a.add_argument("--live", action="store_true", help="also refetch every record and compare")
+    a.add_argument("--fetched", action="store_true", help="only list the fetched PDFs nobody has looked at (no checks)")
+
+    a = sub.add_parser("seen", help="mark a fetched PDF as looked at", allow_abbrev=False)
+    a.add_argument("key")
 
     a = sub.add_parser("search", help="regex search over every paper's text")
     a.add_argument("pattern")

@@ -67,9 +67,26 @@ reached. A refusal saves nothing. Requests name paperstore and its version (the 
 User-Agent), and one file is capped at 150 MB and 180 s. The library's PDF is taken only from the article
 page's own host, and a fetched file's title, the largest type on its first page (the second after a cover sheet that
 states the DOI), must equal the record's title; only a footnote mark, a label such as [Invited] or a
-subtitle after a colon may differ. A right paper can be refused: a truncated record title, a journal
-name set larger than the title. Then give the file yourself with `--pdf`, which, like `check`, asks
-only for the DOI or the start of the title on the first two pages.
+subtitle after a colon may differ. A file that states another DOI, or says it is a supplement,
+correction, reply or the like when the record does not, is refused. A right paper can be refused: a
+truncated record title, a journal name set larger than the title. Then give the file yourself with
+`--pdf`, which, like `check`, asks only for the DOI or the start of the title on the first two pages.
+
+A fetched PDF is recorded in its entry, `pdf_from = {openalex 2027-01-02}`. Open it, then
+`paperstore seen KEY`; `paperstore check --fetched` lists those nobody has looked at.
+
+What the check of a fetched file cannot tell, so look at the file:
+
+- another work that says nothing of its kind above the title: a line such as "Discussion" or "Letter
+  to the Editor" alone, "Table S1" below it, or a subtitle naming no kind or part;
+- on a page of one type size, what follows the first block;
+- titles that differ only in symbols, accents or punctuation (π+ and π−, 1.5 and 15, C and C++,
+  10² and 102), or in a LaTeX command it does not know;
+- another paper's DOI when it is broken over lines, only in a link or only on page 2, or when the
+  page states the record's DOI too (so a page that merely cites it can pass for a cover sheet);
+- whether the largest type is the title: a banner, a displayed quotation or the first abstract of a
+  booklet can be;
+- whether the title can be seen: invisible or white text, or a very small first page.
 
 ## Pointers: citing from anywhere else
 
